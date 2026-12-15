@@ -61,6 +61,7 @@ Update these commands in the same PR if scripts change. Do not guess commands.
 - Components in `src/components/`, collectors in `collectors/`, feed config in `src/lib/feeds.ts`.
 - Ports and database names come from env, each worktree uses its own.
 - Tests for collector parsing use recorded fixtures, never live upstream calls in tests.
+- When a task is done, check the app is running locally (`curl` the dev URL). If it isn't, start the dev server in the background and give the user the local URL.
 
 ## Gotchas
 
