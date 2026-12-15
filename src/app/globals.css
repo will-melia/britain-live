@@ -39,3 +39,7 @@ body {
 .maplibregl-ctrl-attrib a {
   color: #e5e5e5 !important;
 }
+
+html[data-main="true"] header {
+  background-color: #800020;
+}
