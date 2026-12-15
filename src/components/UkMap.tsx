@@ -11,6 +11,7 @@ import {
   MAP_STYLE_URL,
   START_VIEW,
   TERRAIN_ATTRIBUTION,
+  TERRAIN_EXAGGERATION,
   TERRAIN_TILEJSON_URL,
   pitchForZoom,
 } from "@/lib/config";
@@ -137,7 +138,7 @@ export default function UkMap() {
         encoding: "terrarium",
         tileSize: 512,
       });
-      map.setTerrain({ source: "terrain", exaggeration: 1.5 });
+      map.setTerrain({ source: "terrain", exaggeration: TERRAIN_EXAGGERATION });
 
       // Darker land: deeper greens and muted base colours so terrain stands out.
       const darken: Record<string, string> = {
