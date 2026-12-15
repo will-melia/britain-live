@@ -24,7 +24,7 @@ export const START_VIEW = {
   center: [-0.1276, 51.5074] as [number, number],
   zoom: 15.2,
   pitch: 60,
-  bearing: -20,
+  bearing: 0,
 };
 
 // Tilt follows zoom: flat when zoomed out (like Google Maps), easing to MAX_PITCH when close.
