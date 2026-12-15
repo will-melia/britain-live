@@ -9,5 +9,6 @@ Licences checked 2026-12-15. One row is added per feed as its layer is built.
 | Met Office open data on AWS (UK radar composite, UKV 2 km model: fog and cloud) | CC BY-SA 4.0 | Met Office data © Crown copyright, CC BY-SA 4.0. Reprojected and coloured for this map (changes made). Shown next to the layers with a licence link. The rendered pictures are offered under CC BY-SA 4.0 too. | radar every 5 min check, model hourly | Yes with attribution and share-alike; free, unsupported, no SLA |
 | GeoNames (UK place search, bundled file, no runtime calls) | CC BY 4.0 | Place names from GeoNames, geonames.org, CC BY 4.0 | build-time only | Yes with attribution |
 | Airliner 3D model (public/models/airliner.glb, from Poly Pizza) | CC BY 3.0 (to confirm on the model page before release) | "Airplane" by Google, via Poly Pizza (poly.pizza/m/a3XrQkLNna9) | bundled file, no runtime calls | Yes with attribution |
+| Open-Meteo (weather, 20 cities) | CC BY 4.0 data; free API is non-commercial | Weather data by Open-Meteo.com, CC BY 4.0, changes noted. | 15 min, one batched call | Only on a paid plan |
 
-Pending: planes (provider under review), Open-Meteo, Carbon Intensity API, Elexon BMRS, Environment Agency.
+Pending: planes (provider under review), Carbon Intensity API, Elexon BMRS, Environment Agency.
