@@ -36,13 +36,70 @@ const BUILDING_COLOUR: maplibregl.ExpressionSpecification = [
   ],
 ];
 
-// Layers belonging to the roads toggle (road, bridge, tunnel, rail in the Liberty style).
-const isRoadLayer = (id: string) => /^(road|bridge|tunnel)_/.test(id);
+// Rail layers in the Liberty style (road_major_rail, tunnel_transit_rail, ...). They belong to the
+// railway toggle, not the roads toggle.
+const isStyleRailLayer = (id: string) => /_(major|transit)_rail/.test(id);
+// Layers belonging to the roads toggle (road, bridge, tunnel in the Liberty style, minus rail).
+const isRoadLayer = (id: string) => /^(road|bridge|tunnel)_/.test(id) && !isStyleRailLayer(id);
+
+// Our own railway layers, drawn from the same OpenFreeMap vector tiles (no extra feed).
+// class=rail is National Rail style track; class=transit is metro, tram and light rail.
+// Tunnels are the underground sections (London Underground and other metros, rail tunnels).
+const RAIL_LAYERS = ["railway-surface", "railway-metro", "railway-underground"] as const;
+
+function addRailLayers(map: maplibregl.Map) {
+  const firstSymbol = map.getStyle().layers?.find((l) => l.type === "symbol")?.id;
+  const base = { source: "openmaptiles", "source-layer": "transportation", type: "line" as const };
+  const layout = { "line-cap": "round" as const, "line-join": "round" as const };
+  const notTunnel: maplibregl.ExpressionSpecification = ["!=", ["get", "brunnel"], "tunnel"];
+  const width = (min: number, max: number): maplibregl.ExpressionSpecification => [
+    "interpolate", ["exponential", 1.4], ["zoom"], 6, min * 0.5, 12, min, 18, max,
+  ];
+  map.addLayer(
+    {
+      ...base,
+      id: "railway-surface",
+      minzoom: 6,
+      filter: ["all", ["==", ["get", "class"], "rail"], notTunnel],
+      layout,
+      paint: { "line-color": "#7c3a5c", "line-width": width(1.2, 4) },
+    },
+    firstSymbol,
+  );
+  map.addLayer(
+    {
+      ...base,
+      id: "railway-metro",
+      minzoom: 10,
+      filter: ["all", ["==", ["get", "class"], "transit"], notTunnel],
+      layout,
+      paint: { "line-color": "#d4351c", "line-width": width(1.2, 4) },
+    },
+    firstSymbol,
+  );
+  map.addLayer(
+    {
+      ...base,
+      id: "railway-underground",
+      minzoom: 10,
+      filter: ["all", ["==", ["get", "brunnel"], "tunnel"], ["match", ["get", "class"], ["rail", "transit"], true, false]],
+      layout: { ...layout, "line-cap": "butt" },
+      paint: {
+        "line-color": "#d4351c",
+        "line-opacity": 0.75,
+        "line-width": width(1.2, 4),
+        "line-dasharray": [2, 1.5],
+      },
+    },
+    firstSymbol,
+  );
+}
 
 export default function UkMap() {
   const container = useRef<HTMLDivElement>(null);
   const [map, setMap] = useState<maplibregl.Map | null>(null);
   const [roads, setRoads] = useState(true);
+  const [railways, setRailways] = useState(true);
 
   useEffect(() => {
     if (!container.current) return;
@@ -69,6 +126,7 @@ export default function UkMap() {
     });
 
     map.on("load", () => {
+      addRailLayers(map);
       // Terrain
       map.addSource("terrain", {
         type: "raster-dem",
@@ -114,6 +172,20 @@ export default function UkMap() {
     else map.once("load", apply);
   }, [map, roads]);
 
+  useEffect(() => {
+    if (!map) return;
+    const apply = () => {
+      const visibility = railways ? "visible" : "none";
+      for (const l of map.getStyle().layers ?? []) {
+        if (isStyleRailLayer(l.id) || (RAIL_LAYERS as readonly string[]).includes(l.id)) {
+          map.setLayoutProperty(l.id, "visibility", visibility);
+        }
+      }
+    };
+    if (map.getLayer("railway-underground")) apply();
+    else map.once("load", apply);
+  }, [map, railways]);
+
   return (
     <div className="relative h-full w-full">
       <div ref={container} className="h-full w-full" aria-label="Map of Britain" />
@@ -123,10 +195,16 @@ export default function UkMap() {
           <MapControls map={map} />
         </>
       )}
-      <label className="absolute left-4 top-[4.25rem] z-10 flex cursor-pointer items-center gap-2 rounded-2xl bg-neutral-900/70 px-3 py-2 text-sm text-neutral-200 shadow-xl shadow-black/30 ring-1 ring-white/10 backdrop-blur-xl">
-        <input type="checkbox" checked={roads} onChange={(e) => setRoads(e.target.checked)} />
-        Roads
-      </label>
+      <div className="absolute left-4 top-[4.25rem] z-10 flex flex-col gap-1 rounded-2xl bg-neutral-900/70 px-3 py-2 text-sm text-neutral-200 shadow-xl shadow-black/30 ring-1 ring-white/10 backdrop-blur-xl">
+        <label className="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" checked={roads} onChange={(e) => setRoads(e.target.checked)} />
+          Roads
+        </label>
+        <label className="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" checked={railways} onChange={(e) => setRailways(e.target.checked)} />
+          Railways &amp; Underground
+        </label>
+      </div>
     </div>
   );
 }
