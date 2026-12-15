@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import MapControls from "./MapControls";
 import MapSearch from "./MapSearch";
 import PlanesLayer from "./PlanesLayer";
+import WeatherLayer from "./WeatherLayer";
 import {
   MAP_MAX_PITCH,
   MAP_STYLE_URL,
@@ -103,6 +104,7 @@ export default function UkMap() {
   const [roads, setRoads] = useState(true);
   const [railways, setRailways] = useState(true);
   const [planes, setPlanes] = useState(true);
+  const [weather, setWeather] = useState(true);
 
   useEffect(() => {
     if (!container.current) return;
@@ -263,6 +265,7 @@ export default function UkMap() {
           <MapSearch map={map} />
           <MapControls map={map} />
           <PlanesLayer map={map} visible={planes} />
+          <WeatherLayer map={map} visible={weather} />
         </>
       )}
       <div className="absolute left-4 top-[4.25rem] z-10 flex flex-col gap-1 rounded-2xl bg-neutral-900/70 px-3 py-2 text-sm text-neutral-200 shadow-xl shadow-black/30 ring-1 ring-white/10 backdrop-blur-xl">
@@ -277,6 +280,10 @@ export default function UkMap() {
         <label className="flex cursor-pointer items-center gap-2">
           <input type="checkbox" checked={planes} onChange={(e) => setPlanes(e.target.checked)} />
           Planes
+        </label>
+        <label className="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" checked={weather} onChange={(e) => setWeather(e.target.checked)} />
+          Weather
         </label>
       </div>
     </div>
