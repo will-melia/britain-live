@@ -101,6 +101,7 @@ export default function UkMap() {
   const [map, setMap] = useState<maplibregl.Map | null>(null);
   const [roads, setRoads] = useState(true);
   const [railways, setRailways] = useState(true);
+  const [planes, setPlanes] = useState(true);
 
   useEffect(() => {
     if (!container.current) return;
@@ -260,7 +261,7 @@ export default function UkMap() {
         <>
           <MapSearch map={map} />
           <MapControls map={map} />
-          <PlanesLayer map={map} />
+          <PlanesLayer map={map} visible={planes} />
         </>
       )}
       <div className="absolute left-4 top-[4.25rem] z-10 flex flex-col gap-1 rounded-2xl bg-neutral-900/70 px-3 py-2 text-sm text-neutral-200 shadow-xl shadow-black/30 ring-1 ring-white/10 backdrop-blur-xl">
@@ -271,6 +272,10 @@ export default function UkMap() {
         <label className="flex cursor-pointer items-center gap-2">
           <input type="checkbox" checked={railways} onChange={(e) => setRailways(e.target.checked)} />
           Railways &amp; Underground
+        </label>
+        <label className="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" checked={planes} onChange={(e) => setPlanes(e.target.checked)} />
+          Planes
         </label>
       </div>
     </div>
