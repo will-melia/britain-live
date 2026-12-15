@@ -134,7 +134,7 @@ export default function UkMap() {
         encoding: "terrarium",
         tileSize: 512,
       });
-      map.setTerrain({ source: "terrain", exaggeration: 2.8 });
+      map.setTerrain({ source: "terrain", exaggeration: 1.5 });
 
       // Darker land: deeper greens and muted base colours so terrain stands out.
       const darken: Record<string, string> = {
@@ -211,7 +211,7 @@ export default function UkMap() {
       if (map.getLayer("building-3d")) {
         map.setPaintProperty("building-3d", "fill-extrusion-color", BUILDING_COLOUR);
         map.setPaintProperty("building-3d", "fill-extrusion-opacity", 0.92);
-        // 2x height for buildings (terrain exaggeration is doubled above).
+        // 2x height for buildings (terrain exaggeration is 1.5 above).
         map.setPaintProperty("building-3d", "fill-extrusion-height", ["*", 2, ["coalesce", ["get", "render_height"], 0]]);
         map.setPaintProperty("building-3d", "fill-extrusion-base", ["*", 2, ["coalesce", ["get", "render_min_height"], 0]]);
         map.setPaintProperty("building-3d", "fill-extrusion-vertical-gradient", true);
