@@ -24,3 +24,18 @@ body {
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
 }
+
+/* Map attribution: kept visible (licence requirement), restyled to match the controls. */
+.maplibregl-ctrl-attrib.maplibregl-compact,
+.maplibregl-ctrl-attrib {
+  background: rgb(23 23 23 / 0.7) !important;
+  color: #d4d4d4 !important;
+  border-radius: 0.75rem;
+  margin: 0 0.75rem 0.75rem 0 !important;
+  padding: 0.125rem 0.5rem !important;
+  backdrop-filter: blur(16px);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.1);
+}
+.maplibregl-ctrl-attrib a {
+  color: #e5e5e5 !important;
+}
