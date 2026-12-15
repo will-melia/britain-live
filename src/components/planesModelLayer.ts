@@ -1,6 +1,7 @@
 import * as maplibregl from "maplibre-gl";
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { TERRAIN_EXAGGERATION } from "@/lib/config";
 
 export const PLANES_MODEL_LAYER = "planes-3d";
 const MODEL_URL = "/models/airliner.glb";
@@ -12,17 +13,32 @@ const REAL_LENGTH_M = 37; // a narrow-body airliner
 const MIN_LENGTH_PX = 30;
 // Metres per pixel at zoom 0 on the equator for 512px tiles; divide by 2^zoom and multiply by cos(lat).
 const M_PER_PX_Z0 = 78271.517;
+// A click this close (in screen pixels) to a plane picks it.
+const PICK_RADIUS_PX = 18;
 
-export type PlanePosition = { icao24: string; lat: number; lon: number; headingDeg: number };
+// altM is metres above sea level as reported by the feed; null when it gave none (the plane then sits on the terrain).
+export type PlanePosition = { icao24: string; lat: number; lon: number; headingDeg: number; altM: number | null };
 
-type Placed = { lon: number; lat: number; headingRad: number; object: THREE.Object3D; elevationM: number };
+type Placed = {
+  icao24: string;
+  lon: number;
+  lat: number;
+  altM: number | null;
+  headingRad: number;
+  object: THREE.Object3D;
+  elevationM: number;
+  // Where it was last drawn, in CSS pixels from the canvas top-left; null when behind the camera.
+  screen: { x: number; y: number } | null;
+};
 
 export type PlanesModelLayer = maplibregl.CustomLayerInterface & {
   setPlanes: (planes: PlanePosition[]) => void;
+  // icao24 of the plane drawn nearest the given canvas point (CSS pixels), if within a few pixels of it.
+  pick: (x: number, y: number) => string | null;
 };
 
-// A three.js layer that draws one 3D airliner per aircraft at its lat/lon and heading, sitting on the
-// terrain surface (same "altitude" as the old flat icons; real altitude comes later).
+// A three.js layer that draws one 3D airliner per aircraft at its lat/lon, heading and real altitude.
+// Altitude is scaled by the terrain exaggeration so a plane over a mountain stays above it.
 export function createPlanesModelLayer(): PlanesModelLayer {
   let map: maplibregl.Map;
   let renderer: THREE.WebGLRenderer;
@@ -58,7 +74,16 @@ export function createPlanesModelLayer(): PlanesModelLayer {
       const object = template!.clone(true);
       object.matrixAutoUpdate = false;
       scene.add(object);
-      return { lon: p.lon, lat: p.lat, headingRad: (p.headingDeg * Math.PI) / 180, object, elevationM: 0 };
+      return {
+        icao24: p.icao24,
+        lon: p.lon,
+        lat: p.lat,
+        altM: p.altM,
+        headingRad: (p.headingDeg * Math.PI) / 180,
+        object,
+        elevationM: 0,
+        screen: null,
+      };
     });
     refreshElevations();
     map.triggerRepaint();
@@ -69,6 +94,7 @@ export function createPlanesModelLayer(): PlanesModelLayer {
   const colY = new THREE.Vector3();
   const colZ = new THREE.Vector3();
   const mainMatrix = new THREE.Matrix4();
+  const clip = new THREE.Vector4();
 
   const layer: PlanesModelLayer = {
     id: PLANES_MODEL_LAYER,
@@ -123,16 +149,17 @@ export function createPlanesModelLayer(): PlanesModelLayer {
       camera.projectionMatrix.copy(mainMatrix);
       camera.projectionMatrixInverse.copy(mainMatrix).invert();
 
+      const canvas = map.getCanvas();
       const mPerPx0 = M_PER_PX_Z0 / 2 ** map.getZoom();
       for (const p of placed) {
         // Metres per model unit: true size, or bigger when that would be too small to see.
         const minMetresPerUnit = (MIN_LENGTH_PX * mPerPx0 * Math.cos((p.lat * Math.PI) / 180)) / MODEL_LENGTH_UNITS;
         const metresPerUnit = Math.max(REAL_LENGTH_M / MODEL_LENGTH_UNITS, minMetresPerUnit);
-        // Hover half a plane length above the terrain so slopes and the coarse terrain mesh never slice through it.
-        const merc = maplibregl.MercatorCoordinate.fromLngLat(
-          [p.lon, p.lat],
-          p.elevationM + metresPerUnit * MODEL_LENGTH_UNITS * 0.5,
-        );
+        // Real altitude, but never lower than half a plane length above the terrain, so slopes and the
+        // coarse terrain mesh never slice through it (this is also where ground and no-altitude planes sit).
+        const floorM = p.elevationM + metresPerUnit * MODEL_LENGTH_UNITS * 0.5;
+        const heightM = p.altM === null ? floorM : Math.max(p.altM * TERRAIN_EXAGGERATION, floorM);
+        const merc = maplibregl.MercatorCoordinate.fromLngLat([p.lon, p.lat], heightM);
         const s = metresPerUnit * merc.meterInMercatorCoordinateUnits();
         // Model axes in Mercator space (x east, y south, z up): wing, up, nose.
         const sin = Math.sin(p.headingRad);
@@ -143,6 +170,13 @@ export function createPlanesModelLayer(): PlanesModelLayer {
         basis.makeBasis(colX, colY, colZ).setPosition(merc.x, merc.y, merc.z);
         p.object.matrix.copy(basis);
         p.object.matrixWorld.copy(basis);
+
+        // Remember where it lands on screen, for click picking.
+        clip.set(merc.x, merc.y, merc.z, 1).applyMatrix4(mainMatrix);
+        p.screen =
+          clip.w > 0
+            ? { x: (clip.x / clip.w * 0.5 + 0.5) * canvas.clientWidth, y: (0.5 - clip.y / clip.w * 0.5) * canvas.clientHeight }
+            : null;
       }
 
       renderer.resetState();
@@ -152,6 +186,20 @@ export function createPlanesModelLayer(): PlanesModelLayer {
     setPlanes(planes) {
       pending = planes;
       rebuild();
+    },
+
+    pick(x, y) {
+      let best: string | null = null;
+      let bestD = PICK_RADIUS_PX ** 2;
+      for (const p of placed) {
+        if (!p.screen) continue;
+        const d = (p.screen.x - x) ** 2 + (p.screen.y - y) ** 2;
+        if (d <= bestD) {
+          bestD = d;
+          best = p.icao24;
+        }
+      }
+      return best;
     },
   };
 
