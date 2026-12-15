@@ -8,11 +8,19 @@ export default function MainServerMarker() {
   useEffect(() => {
     if (window.location.port !== "3000") return;
     document.documentElement.dataset.main = "true";
-    document.querySelectorAll("link[rel~='icon']").forEach((l) => l.remove());
-    const link = document.createElement("link");
-    link.rel = "icon";
-    link.href = "/icon-main.svg";
-    document.head.appendChild(link);
+    // Retarget the existing icon links instead of removing React-managed nodes.
+    const links = document.querySelectorAll<HTMLLinkElement>("link[rel~='icon']");
+    links.forEach((l) => {
+      l.href = "/icon-main.svg";
+      l.removeAttribute("type");
+      l.removeAttribute("sizes");
+    });
+    if (links.length === 0) {
+      const link = document.createElement("link");
+      link.rel = "icon";
+      link.href = "/icon-main.svg";
+      document.head.appendChild(link);
+    }
   }, []);
   return null;
 }
