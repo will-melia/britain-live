@@ -1,6 +1,7 @@
 "use client";
 
 import type { Map as MapLibreMap } from "maplibre-gl";
+import { pitchForZoom } from "@/lib/config";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 // [name, lat, lon, region, population]. GeoNames, CC BY 4.0. Loaded on first use.
@@ -64,7 +65,8 @@ export default function MapSearch({ map }: { map: MapLibreMap }) {
     setQuery(p[0]);
     setOpen(false);
     input.current?.blur();
-    map.flyTo({ center: [p[2], p[1]], zoom: zoomFor(p[4]), duration: 2600, essential: true });
+    const zoom = zoomFor(p[4]);
+    map.flyTo({ center: [p[2], p[1]], zoom, pitch: pitchForZoom(zoom), duration: 2600, essential: true }, { flight: true });
   }
 
   const showList = open && query.trim().length > 0;

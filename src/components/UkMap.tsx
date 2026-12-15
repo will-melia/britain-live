@@ -120,7 +120,9 @@ export default function UkMap() {
     });
 
     // Gradual tilt: flat when zoomed out, angled when zoomed in.
-    map.on("zoom", () => {
+    // Skipped during programmatic flights: setPitch() would cancel them. Those pass the target pitch themselves.
+    map.on("zoom", (e) => {
+      if ((e as { flight?: boolean }).flight) return;
       const target = pitchForZoom(map.getZoom());
       if (Math.abs(map.getPitch() - target) > 0.05) map.setPitch(target);
     });
