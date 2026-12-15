@@ -12,6 +12,9 @@ export type Plane = {
   onGround: boolean;
   speedMs: number | null;
   headingDeg: number | null;
+  registration: string | null; // tail number, e.g. G-EUPT
+  aircraftType: string | null; // ICAO type code, e.g. A320
+  vertRateMs: number | null; // climb (+) or descent (-), metres per second
   posAgeSec: number | null; // how old the position was when adsb.lol answered
 };
 
@@ -80,6 +83,8 @@ export function normalise(raw: unknown): Plane | null {
   const onGround = a.alt_baro === "ground";
   const altFt = onGround ? 0 : num(a.alt_baro);
   const speedKt = num(a.gs);
+  const vr = num(a.baro_rate);
+  const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
   const callsign = typeof a.flight === "string" ? a.flight.trim() : "";
   return {
     icao24: a.hex.toLowerCase(),
@@ -90,6 +95,9 @@ export function normalise(raw: unknown): Plane | null {
     onGround,
     speedMs: speedKt === null ? null : Math.round(speedKt * KT_TO_MS * 10) / 10,
     headingDeg: num(a.track),
+    registration: str(a.r),
+    aircraftType: str(a.t),
+    vertRateMs: vr === null ? null : Math.round(vr * 0.00508 * 10) / 10, // ft/min to m/s
     posAgeSec: num(a.seen_pos),
   };
 }

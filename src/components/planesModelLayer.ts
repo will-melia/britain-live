@@ -17,7 +17,7 @@ const M_PER_PX_Z0 = 78271.517;
 const PICK_RADIUS_PX = 18;
 
 // altM is metres above sea level as reported by the feed; null when it gave none (the plane then sits on the terrain).
-export type PlanePosition = { icao24: string; lat: number; lon: number; headingDeg: number; altM: number | null };
+export type PlanePosition = { icao24: string; lat: number; lon: number; headingDeg: number; altM: number | null; pitchDeg: number };
 
 type Placed = {
   icao24: string;
@@ -25,6 +25,7 @@ type Placed = {
   lat: number;
   altM: number | null;
   headingRad: number;
+  pitchRad: number;
   object: THREE.Object3D;
   elevationM: number;
   // Where it was last drawn, in CSS pixels from the canvas top-left; null when behind the camera.
@@ -33,8 +34,12 @@ type Placed = {
 
 export type PlanesModelLayer = maplibregl.CustomLayerInterface & {
   setPlanes: (planes: PlanePosition[]) => void;
+  // Move existing planes to new lat/lon without rebuilding them. Unknown icao24s are ignored.
+  movePlanes: (moves: { icao24: string; lat: number; lon: number; altM: number | null }[]) => void;
   // icao24 of the plane drawn nearest the given canvas point (CSS pixels), if within a few pixels of it.
   pick: (x: number, y: number) => string | null;
+  // Where the plane was last drawn, in canvas CSS pixels; null if unknown or behind the camera.
+  screenOf: (icao24: string) => { x: number; y: number } | null;
 };
 
 // A three.js layer that draws one 3D airliner per aircraft at its lat/lon, heading and real altitude.
@@ -80,6 +85,7 @@ export function createPlanesModelLayer(): PlanesModelLayer {
         lat: p.lat,
         altM: p.altM,
         headingRad: (p.headingDeg * Math.PI) / 180,
+        pitchRad: (p.pitchDeg * Math.PI) / 180,
         object,
         elevationM: 0,
         screen: null,
@@ -164,9 +170,12 @@ export function createPlanesModelLayer(): PlanesModelLayer {
         // Model axes in Mercator space (x east, y south, z up): wing, up, nose.
         const sin = Math.sin(p.headingRad);
         const cos = Math.cos(p.headingRad);
+        // Pitch tilts the nose up (climbing) or down (descending); the wings stay level.
+        const sp = Math.sin(p.pitchRad);
+        const cp = Math.cos(p.pitchRad);
         colX.set(cos * s, sin * s, 0);
-        colY.set(0, 0, s);
-        colZ.set(sin * s, -cos * s, 0);
+        colY.set(-sp * sin * s, sp * cos * s, cp * s);
+        colZ.set(cp * sin * s, -cp * cos * s, sp * s);
         basis.makeBasis(colX, colY, colZ).setPosition(merc.x, merc.y, merc.z);
         p.object.matrix.copy(basis);
         p.object.matrixWorld.copy(basis);
@@ -186,6 +195,23 @@ export function createPlanesModelLayer(): PlanesModelLayer {
     setPlanes(planes) {
       pending = planes;
       rebuild();
+    },
+
+    movePlanes(moves) {
+      const byId = new Map(placed.map((p) => [p.icao24, p]));
+      for (const m of moves) {
+        const p = byId.get(m.icao24);
+        if (!p) continue;
+        p.lat = m.lat;
+        p.lon = m.lon;
+        p.altM = m.altM;
+        p.elevationM = map.queryTerrainElevation([m.lon, m.lat]) ?? p.elevationM;
+      }
+      map.triggerRepaint();
+    },
+
+    screenOf(icao24) {
+      return placed.find((p) => p.icao24 === icao24)?.screen ?? null;
     },
 
     pick(x, y) {
