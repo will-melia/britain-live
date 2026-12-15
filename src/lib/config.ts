@@ -11,8 +11,13 @@ export const LICENCE_CHECKED = "2026-12-15";
 export const MAP_ATTRIBUTION =
   "Map: OpenFreeMap, OpenMapTiles, data from OpenStreetMap contributors (ODbL)";
 
-// Mapterhorn elevation tiles. Attribution (c) Mapterhorn is carried by the tilejson.
+// Terrain elevation tiles (Terrarium encoding, 512px). Browser loads them directly.
 export const TERRAIN_TILEJSON_URL = "https://tiles.mapterhorn.com/tilejson.json";
+// "© Mapterhorn" is added automatically from the tilejson; this adds the UK LiDAR sources.
+export const TERRAIN_ATTRIBUTION = "UK terrain: Environment Agency, Scottish Government, Welsh Government (OGL)";
+
+// Users can tilt up to this far by hand.
+export const MAP_MAX_PITCH = 75;
 
 // Opening view: tilted over central London so the 3D buildings show at once.
 export const START_VIEW = {
