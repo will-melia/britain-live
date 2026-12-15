@@ -2,9 +2,11 @@
 
 import "maplibre-gl/dist/maplibre-gl.css";
 import * as maplibregl from "maplibre-gl";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import MapControls from "./MapControls";
 import MapSearch from "./MapSearch";
+import NightLayer from "./NightLayer";
+import TimeOfDay, { type TimeMode } from "./TimeOfDay";
 import PlanesLayer from "./PlanesLayer";
 import WeatherLayer from "./WeatherLayer";
 import WeatherMapsLayer from "./WeatherMapsLayer";
@@ -110,6 +112,9 @@ export default function UkMap() {
   const [radar, setRadar] = useState(false);
   const [fog, setFog] = useState(false);
   const [cloud, setCloud] = useState(false);
+  const [timeMode, setTimeMode] = useState<TimeMode>("live");
+  const [dark, setDark] = useState(0);
+  const onDarkness = useCallback((d: number) => setDark(d), []);
 
   useEffect(() => {
     if (!container.current) return;
@@ -271,6 +276,8 @@ export default function UkMap() {
           <MapControls map={map} />
           <PlanesLayer map={map} visible={planes} />
           <WeatherLayer map={map} visible={weather} />
+          <NightLayer map={map} dark={dark} />
+          <TimeOfDay map={map} mode={timeMode} onModeChange={setTimeMode} onDarkness={onDarkness} />
         </>
       )}
       <div className="absolute left-4 top-[4.25rem] z-10 flex flex-col gap-1 rounded-2xl bg-neutral-900/70 px-3 py-2 text-sm text-neutral-200 shadow-xl shadow-black/30 ring-1 ring-white/10 backdrop-blur-xl">
