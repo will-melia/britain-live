@@ -3,12 +3,15 @@
 import "maplibre-gl/dist/maplibre-gl.css";
 import * as maplibregl from "maplibre-gl";
 import { useEffect, useRef, useState } from "react";
+import MapControls from "./MapControls";
+import MapSearch from "./MapSearch";
 import {
   MAP_MAX_PITCH,
-  MAP_PITCH,
   MAP_STYLE_URL,
+  START_VIEW,
   TERRAIN_ATTRIBUTION,
-  UK_BOUNDS,
+  TERRAIN_TILEJSON_URL,
+  pitchForZoom,
 } from "@/lib/config";
 
 maplibregl.setWorkerUrl("/maplibre/maplibre-gl-worker.mjs");
@@ -38,7 +41,7 @@ const isRoadLayer = (id: string) => /^(road|bridge|tunnel)_/.test(id);
 
 export default function UkMap() {
   const container = useRef<HTMLDivElement>(null);
-  const mapRef = useRef<maplibregl.Map | null>(null);
+  const [map, setMap] = useState<maplibregl.Map | null>(null);
   const [roads, setRoads] = useState(true);
 
   useEffect(() => {
@@ -46,9 +49,10 @@ export default function UkMap() {
     const map = new maplibregl.Map({
       container: container.current,
       style: MAP_STYLE_URL,
-      bounds: UK_BOUNDS,
-      fitBoundsOptions: { padding: 20, pitch: MAP_PITCH },
-      pitch: MAP_PITCH,
+      center: START_VIEW.center,
+      zoom: START_VIEW.zoom,
+      pitch: START_VIEW.pitch,
+      bearing: START_VIEW.bearing,
       maxPitch: MAP_MAX_PITCH,
       maxBounds: [-14, 48, 7, 63],
       // Never remove the attribution control (licence requirement).
@@ -57,14 +61,18 @@ export default function UkMap() {
         customAttribution: TERRAIN_ATTRIBUTION,
       },
     });
-    mapRef.current = map;
-    map.addControl(new maplibregl.NavigationControl({ showCompass: true, visualizePitch: true }), "top-right");
+
+    // Gradual tilt: flat when zoomed out, angled when zoomed in.
+    map.on("zoom", () => {
+      const target = pitchForZoom(map.getZoom());
+      if (Math.abs(map.getPitch() - target) > 0.05) map.setPitch(target);
+    });
 
     map.on("load", () => {
       // Terrain
       map.addSource("terrain", {
         type: "raster-dem",
-        url: "https://tiles.mapterhorn.com/tilejson.json",
+        url: TERRAIN_TILEJSON_URL,
         encoding: "terrarium",
         tileSize: 512,
       });
@@ -88,14 +96,14 @@ export default function UkMap() {
       }
     });
 
+    setMap(map);
     return () => {
-      mapRef.current = null;
+      setMap(null);
       map.remove();
     };
   }, []);
 
   useEffect(() => {
-    const map = mapRef.current;
     if (!map) return;
     const apply = () => {
       for (const l of map.getStyle().layers ?? []) {
@@ -104,12 +112,18 @@ export default function UkMap() {
     };
     if (map.isStyleLoaded()) apply();
     else map.once("load", apply);
-  }, [roads]);
+  }, [map, roads]);
 
   return (
     <div className="relative h-full w-full">
       <div ref={container} className="h-full w-full" aria-label="Map of Britain" />
-      <label className="absolute left-3 top-3 flex items-center gap-2 rounded bg-white/90 px-3 py-1.5 text-sm text-neutral-800 shadow">
+      {map && (
+        <>
+          <MapSearch map={map} />
+          <MapControls map={map} />
+        </>
+      )}
+      <label className="absolute left-4 top-[4.25rem] z-10 flex cursor-pointer items-center gap-2 rounded-2xl bg-neutral-900/70 px-3 py-2 text-sm text-neutral-200 shadow-xl shadow-black/30 ring-1 ring-white/10 backdrop-blur-xl">
         <input type="checkbox" checked={roads} onChange={(e) => setRoads(e.target.checked)} />
         Roads
       </label>
