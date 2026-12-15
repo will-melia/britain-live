@@ -134,7 +134,7 @@ export default function MapSearch({ map }: { map: MapLibreMap }) {
         <ul
           id="place-results"
           role="listbox"
-          className="mt-2 overflow-hidden rounded-2xl bg-neutral-900/80 py-1 shadow-xl shadow-black/30 ring-1 ring-white/10 backdrop-blur-xl"
+          className="mt-2 overflow-hidden rounded-2xl bg-neutral-900 py-1 shadow-xl shadow-black/30 ring-1 ring-white/10 backdrop-blur-xl"
         >
           {!index && <li className="px-4 py-2.5 text-sm text-neutral-400">Loading places…</li>}
           {index && results.length === 0 && (
