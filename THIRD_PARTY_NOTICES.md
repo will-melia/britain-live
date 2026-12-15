@@ -8,5 +8,6 @@ Licences checked 2026-12-15. One row is added per feed as its layer is built.
 | MapLibre GL JS | BSD-3-Clause | Keep the map attribution control | n/a | Yes |
 | GeoNames (UK place search, bundled file, no runtime calls) | CC BY 4.0 | Place names from GeoNames, geonames.org, CC BY 4.0 | build-time only | Yes with attribution |
 | Airliner 3D model (public/models/airliner.glb, from Poly Pizza) | CC BY 3.0 (to confirm on the model page before release) | "Airplane" by Google, via Poly Pizza (poly.pizza/m/a3XrQkLNna9) | bundled file, no runtime calls | Yes with attribution |
+| Open-Meteo (weather, 20 cities) | CC BY 4.0 data; free API is non-commercial | Weather data by Open-Meteo.com, CC BY 4.0, changes noted. | 15 min, one batched call | Only on a paid plan |
 
-Pending: planes (provider under review), Open-Meteo, Carbon Intensity API, Elexon BMRS, Environment Agency.
+Pending: planes (provider under review), Carbon Intensity API, Elexon BMRS, Environment Agency.
