@@ -7,5 +7,6 @@ Licences checked 2026-12-15. One row is added per feed as its layer is built.
 | OpenFreeMap / OpenMapTiles / OpenStreetMap | ODbL 1.0 | OpenFreeMap, OpenMapTiles, data from OpenStreetMap contributors | tiles load in the browser | Yes per OpenFreeMap FAQ; no SLA |
 | MapLibre GL JS | BSD-3-Clause | Keep the map attribution control | n/a | Yes |
 | GeoNames (UK place search, bundled file, no runtime calls) | CC BY 4.0 | Place names from GeoNames, geonames.org, CC BY 4.0 | build-time only | Yes with attribution |
+| Airliner 3D model (public/models/airliner.glb, from Poly Pizza) | CC BY 3.0 (to confirm on the model page before release) | "Airplane" by Google, via Poly Pizza (poly.pizza/m/a3XrQkLNna9) | bundled file, no runtime calls | Yes with attribution |
 
 Pending: planes (provider under review), Open-Meteo, Carbon Intensity API, Elexon BMRS, Environment Agency.

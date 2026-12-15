@@ -1,10 +1,8 @@
 "use client";
 
-import { IconLayer, LineLayer } from "@deck.gl/layers";
-import { MapboxOverlay } from "@deck.gl/mapbox";
 import type * as maplibregl from "maplibre-gl";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { TERRAIN_EXAGGERATION } from "@/lib/config";
+import { useEffect, useRef, useState } from "react";
+import { PLANES_MODEL_LAYER, createPlanesModelLayer, type PlanesModelLayer } from "./planesModelLayer";
 
 type Plane = {
   icao24: string;
@@ -12,7 +10,6 @@ type Plane = {
   lat: number;
   lon: number;
   altM: number | null; // metres above sea level, null when the feed gives none
-  onGround: boolean;
   speedMs: number | null;
   headingDeg: number | null; // direction of travel, degrees clockwise from north
 };
@@ -28,144 +25,84 @@ type PlanesResponse = {
 const M_TO_FT = 3.28084;
 const MS_TO_KT = 1.94384;
 
-// Plane silhouette pointing straight up (north), as a data URL for deck.gl's IconLayer.
-function planeIconUrl(): string {
-  const size = 64;
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = size;
-  const ctx = canvas.getContext("2d")!;
-  ctx.translate(size / 2, size / 2);
-  ctx.beginPath();
-  ctx.moveTo(0, -28); // nose
-  ctx.lineTo(4, -14);
-  ctx.lineTo(26, 2); // right wing tip
-  ctx.lineTo(26, 8);
-  ctx.lineTo(4, 3);
-  ctx.lineTo(3, 18);
-  ctx.lineTo(12, 25); // right tailplane
-  ctx.lineTo(12, 29);
-  ctx.lineTo(0, 25);
-  ctx.lineTo(-12, 29);
-  ctx.lineTo(-12, 25);
-  ctx.lineTo(-3, 18);
-  ctx.lineTo(-4, 3);
-  ctx.lineTo(-26, 8);
-  ctx.lineTo(-26, 2); // left wing tip
-  ctx.lineTo(-4, -14);
-  ctx.closePath();
-  ctx.fillStyle = "#ff3b30";
-  ctx.fill();
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = "#ffffff";
-  ctx.lineJoin = "round";
-  ctx.stroke();
-  return canvas.toDataURL("image/png");
-}
-
-const overlays = new WeakMap<maplibregl.Map, MapboxOverlay>();
-
-// Height drawn on the map: real altitude times the terrain exaggeration.
-const drawnAlt = (p: Plane) => (p.altM ?? 0) * TERRAIN_EXAGGERATION;
-
-// Planes at their real altitude over the 3D map (deck.gl, drawn inside the MapLibre scene so hills
-// and buildings hide them correctly). Each plane has a thin line down to the ground to show its height.
+// One 3D airliner per aircraft at its reported lat/lon, heading and altitude. Click one for its details.
 // Fetched once on load; no movement yet.
-export default function PlanesLayer({ map }: { map: maplibregl.Map }) {
+export default function PlanesLayer({ map, visible }: { map: maplibregl.Map; visible: boolean }) {
   const [status, setStatus] = useState("Planes: loading");
+  // The layer is added after an async fetch, so it reads the latest toggle state from a ref.
+  const visibleRef = useRef(visible);
+  const layerRef = useRef<PlanesModelLayer | null>(null);
   const [planes, setPlanes] = useState<Plane[]>([]);
   const [ageSec, setAgeSec] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const overlayRef = useRef<MapboxOverlay | null>(null);
-  const iconUrl = useMemo(() => (typeof document === "undefined" ? "" : planeIconUrl()), []);
+
+  useEffect(() => {
+    visibleRef.current = visible;
+    if (map.getLayer(PLANES_MODEL_LAYER)) map.setLayoutProperty(PLANES_MODEL_LAYER, "visibility", visible ? "visible" : "none");
+  }, [map, visible]);
 
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/planes")
-      .then((r) => r.json() as Promise<PlanesResponse>)
-      .then((d) => {
+    const styleReady = new Promise<void>((resolve) => {
+      if (map.isStyleLoaded()) resolve();
+      else map.once("load", () => resolve());
+    });
+
+    Promise.all([fetch("/api/planes").then((r) => r.json() as Promise<PlanesResponse>), styleReady])
+      .then(([d]) => {
         if (cancelled) return;
         if (!d.planes) {
           setStatus(`Planes: no data (${d.error ?? "unknown"})`);
           return;
         }
         console.log(`[planes] ${d.count} aircraft (south circle), data age ${d.ageSec}s${d.stale ? " STALE" : ""}`);
-        // Drawn: has a track, has an altitude. Aircraft with no reported track are mostly parked.
-        const shown = d.planes.filter((p) => typeof p.headingDeg === "number" && p.altM !== null);
-        setPlanes(shown);
+        console.table(d.planes);
+
+        // Aircraft with no reported track (mostly parked ones) are not drawn.
+        const moving = d.planes.flatMap((p) =>
+          typeof p.headingDeg === "number"
+            ? [{ icao24: p.icao24, lat: p.lat, lon: p.lon, headingDeg: p.headingDeg, altM: p.altM }]
+            : [],
+        );
+        setPlanes(d.planes.filter((p) => typeof p.headingDeg === "number"));
         setAgeSec(d.ageSec);
-        setStatus(`Planes: ${shown.length} shown of ${d.count}, data ${d.ageSec}s old${d.stale ? " (stale)" : ""}`);
+        let layer = layerRef.current;
+        if (!layer) {
+          layer = createPlanesModelLayer();
+          layerRef.current = layer;
+          // No "before" layer: added last, so it draws above everything else on the map.
+          map.addLayer(layer);
+          map.setLayoutProperty(PLANES_MODEL_LAYER, "visibility", visibleRef.current ? "visible" : "none");
+        }
+        layer.setPlanes(moving);
+        const shown = d.planes.filter((p) => typeof p.headingDeg === "number").length;
+        setStatus(`Planes: ${shown} shown of ${d.count}, data ${d.ageSec}s old${d.stale ? " (stale)" : ""}`);
       })
       .catch((e) => {
         console.warn("[planes] failed", e);
         if (!cancelled) setStatus("Planes: failed to load");
       });
+
     return () => {
       cancelled = true;
-    };
-  }, []);
-
-  // One deck.gl overlay for the life of the map. It is not removed on cleanup: React Strict Mode runs
-  // effects twice, and deck.gl refuses a second overlay on a WebGL context the first one still holds.
-  // map.remove() (in UkMap) tears it down with the map.
-  useEffect(() => {
-    // @deck.gl/mapbox 9.4.2 reads the old map.transform, which MapLibre 6 no longer has (it only
-    // needs the map's height in pixels). Remove this shim once deck.gl supports MapLibre 6.
-    const legacy = map as unknown as { transform?: { height: number } };
-    if (!legacy.transform) {
-      Object.defineProperty(legacy, "transform", {
-        configurable: true,
-        value: {
-          get height() {
-            return map.getContainer().clientHeight;
-          },
-        },
-      });
-    }
-    let overlay = overlays.get(map);
-    if (!overlay) {
-      overlay = new MapboxOverlay({ interleaved: true, layers: [] });
-      map.addControl(overlay as unknown as maplibregl.IControl);
-      overlays.set(map, overlay);
-    }
-    overlayRef.current = overlay;
-    return () => {
-      overlayRef.current = null;
+      if (layerRef.current && map.getLayer(PLANES_MODEL_LAYER)) map.removeLayer(PLANES_MODEL_LAYER);
+      layerRef.current = null;
     };
   }, [map]);
 
+  // Click a plane to see its details; click empty map to close.
   useEffect(() => {
-    overlayRef.current?.setProps({
-      layers: [
-        new LineLayer<Plane>({
-          id: "planes-altitude-lines",
-          data: planes,
-          getSourcePosition: (p) => [p.lon, p.lat, 0],
-          getTargetPosition: (p) => [p.lon, p.lat, drawnAlt(p)],
-          getColor: [255, 255, 255, 90],
-          getWidth: 1,
-          widthUnits: "pixels",
-        }),
-        new IconLayer<Plane>({
-          id: "planes-icons",
-          data: planes,
-          pickable: true,
-          iconAtlas: iconUrl,
-          iconMapping: { plane: { x: 0, y: 0, width: 64, height: 64, mask: false } },
-          getIcon: () => "plane",
-          getPosition: (p) => [p.lon, p.lat, drawnAlt(p)],
-          // adsb.lol "track" is clockwise from north; deck.gl angles are counter-clockwise.
-          getAngle: (p) => -(p.headingDeg ?? 0),
-          // Lie flat in the map plane (not facing the camera), so heading stays right when the map turns.
-          billboard: false,
-          sizeUnits: "meters",
-          getSize: 4000,
-          sizeMinPixels: 14,
-          sizeMaxPixels: 48,
-          onClick: (info) => setSelectedId(info.object ? (info.object as Plane).icao24 : null),
-        }),
-      ],
-    });
-  }, [planes, iconUrl]);
+    const onClick = (e: maplibregl.MapMouseEvent) => {
+      if (!visibleRef.current) return;
+      setSelectedId(layerRef.current?.pick(e.point.x, e.point.y) ?? null);
+    };
+    map.on("click", onClick);
+    return () => {
+      map.off("click", onClick);
+    };
+  }, [map]);
+
+  if (!visible) return null;
 
   const selected = planes.find((p) => p.icao24 === selectedId) ?? null;
 
@@ -191,8 +128,9 @@ export default function PlanesLayer({ map }: { map: maplibregl.Map }) {
           <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
             <dt className="text-neutral-400">Altitude</dt>
             <dd>
-              {Math.round((selected.altM ?? 0) * M_TO_FT).toLocaleString("en-GB")} ft (
-              {(selected.altM ?? 0).toLocaleString("en-GB")} m)
+              {selected.altM === null
+                ? "unknown"
+                : `${Math.round(selected.altM * M_TO_FT).toLocaleString("en-GB")} ft (${selected.altM.toLocaleString("en-GB")} m)`}
             </dd>
             <dt className="text-neutral-400">Speed</dt>
             <dd>{selected.speedMs === null ? "unknown" : `${Math.round(selected.speedMs * MS_TO_KT)} kt`}</dd>
