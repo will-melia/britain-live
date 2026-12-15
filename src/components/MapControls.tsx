@@ -2,7 +2,7 @@
 
 import type { Map as MapLibreMap } from "maplibre-gl";
 import { useEffect, useState } from "react";
-import { UK_BOUNDS } from "@/lib/config";
+import { UK_BOUNDS, pitchForZoom } from "@/lib/config";
 
 const btn =
   "grid h-10 w-10 place-items-center text-neutral-200 transition hover:bg-white/10 hover:text-white active:scale-95 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-400";
@@ -55,7 +55,7 @@ export default function MapControls({ map }: { map: MapLibreMap }) {
           setLocateError("You appear to be outside the UK");
           return;
         }
-        map.flyTo({ center: [longitude, latitude], zoom: 14, duration: 2200, essential: true });
+        map.flyTo({ center: [longitude, latitude], zoom: 14, pitch: pitchForZoom(14), duration: 2200, essential: true }, { flight: true });
       },
       () => {
         setLocating(false);
@@ -97,7 +97,7 @@ export default function MapControls({ map }: { map: MapLibreMap }) {
           aria-label="Show whole UK"
           title="Show whole UK"
           onClick={() =>
-            map.fitBounds(UK_BOUNDS, { padding: 40, bearing: 0, duration: 2000, essential: true })
+            map.fitBounds(UK_BOUNDS, { padding: 40, bearing: 0, pitch: 0, duration: 2000, essential: true }, { flight: true })
           }
         >
           <Icon>
