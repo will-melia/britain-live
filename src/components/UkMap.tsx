@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import MapControls from "./MapControls";
 import MapSearch from "./MapSearch";
 import PlanesLayer from "./PlanesLayer";
+import WeatherMapsLayer from "./WeatherMapsLayer";
 import {
   MAP_MAX_PITCH,
   MAP_STYLE_URL,
@@ -103,6 +104,10 @@ export default function UkMap() {
   const [roads, setRoads] = useState(true);
   const [railways, setRailways] = useState(true);
   const [planes, setPlanes] = useState(true);
+  // Weather pictures start off: nothing is fetched until someone turns one on.
+  const [radar, setRadar] = useState(false);
+  const [fog, setFog] = useState(false);
+  const [cloud, setCloud] = useState(false);
 
   useEffect(() => {
     if (!container.current) return;
@@ -278,6 +283,19 @@ export default function UkMap() {
           <input type="checkbox" checked={planes} onChange={(e) => setPlanes(e.target.checked)} />
           Planes
         </label>
+        <label className="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" checked={radar} onChange={(e) => setRadar(e.target.checked)} />
+          Rain radar
+        </label>
+        <label className="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" checked={fog} onChange={(e) => setFog(e.target.checked)} />
+          Fog
+        </label>
+        <label className="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" checked={cloud} onChange={(e) => setCloud(e.target.checked)} />
+          Cloud
+        </label>
+        {map && <WeatherMapsLayer map={map} enabled={{ radar, fog, cloud }} />}
       </div>
     </div>
   );
