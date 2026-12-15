@@ -1,36 +1,40 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Britain Live
 
-## Getting Started
+A live digital twin of Britain on one map (planes, weather, power grid, rivers) with an AI layer that spots anomalies and explains them with citations to the data.
 
-First, run the development server:
+> Status: Day 1. The UK map with attribution works. Data layers are not built yet.
 
-```bash
+## Design rule
+
+**Upstream call count does not grow with visitor count.** Collectors poll each feed on a licence-safe schedule, and every visitor reads the same cache.
+
+## Data feeds and licences
+
+Licences checked 2026-12-15. This is not legal advice; recheck before charging money, running ads, or scaling. Full text and attribution per feed: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+| Layer | Source | Licence | Poll |
+|---|---|---|---|
+| Planes | adsb.lol (provider under review) | ODbL 1.0 | tbd, set from the key's quota |
+| Weather | Open-Meteo | CC BY 4.0 (free API is non-commercial) | 15 min |
+| Grid carbon | Carbon Intensity API / NESO | CC BY 4.0 | 30 min |
+| Grid generation, demand | Elexon BMRS | BMRS licence | 30 min |
+| Rivers, floods (England) | Environment Agency | OGL v3.0 | 15 min |
+| Map | OpenFreeMap, OpenStreetMap | ODbL 1.0 | browser loads tiles |
+
+## Local setup
+
+```
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+# open http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+The map style URL is set by `NEXT_PUBLIC_MAP_STYLE_URL` and defaults to OpenFreeMap, so the tile provider can be swapped or self-hosted.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Roadmap
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Planes, weather, grid, rivers, event ticker, hourly AI brief with a number validator, history charts, health page. Phase 2: trains, earthquakes. Ships only with a licensed AIS source.
 
-## Learn More
+## Attributions
 
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Map: OpenFreeMap, OpenMapTiles, data from OpenStreetMap contributors (ODbL).
