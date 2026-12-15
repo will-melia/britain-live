@@ -136,6 +136,67 @@ export default function UkMap() {
       });
       map.setTerrain({ source: "terrain", exaggeration: 2.8 });
 
+      // Darker land: deeper greens and muted base colours so terrain stands out.
+      const darken: Record<string, string> = {
+        background: "#c9cdc0",
+        park: "#6f9a58",
+        landcover_wood: "#4f7d42",
+        landcover_grass: "#78a35f",
+        landuse_residential: "#b8b8b0",
+        landuse_pitch: "#8aa872",
+        landuse_track: "#8aa872",
+        landuse_cemetery: "#86a46c",
+      };
+      for (const [id, colour] of Object.entries(darken)) {
+        if (!map.getLayer(id)) continue;
+        const prop = id === "background" ? "background-color" : "fill-color";
+        map.setPaintProperty(id, prop, colour);
+        if (id === "landuse_residential") map.setPaintProperty(id, "fill-opacity", 0.7);
+      }
+
+      // Height-tinted land (lowland dark green -> highland olive/grey) plus hillshade.
+      const firstNonFill = map
+        .getStyle()
+        .layers.find((l) => l.type !== "background" && l.type !== "fill")?.id;
+      map.addLayer(
+        {
+          id: "relief-colour",
+          type: "color-relief",
+          source: "terrain",
+          paint: {
+            "color-relief-opacity": 0.6,
+            "color-relief-color": [
+              "interpolate",
+              ["linear"],
+              ["elevation"],
+              0, "rgba(30,60,35,0)",
+              2, "#1f4024",
+              100, "#2b5128",
+              300, "#46602f",
+              500, "#6a6a3c",
+              700, "#857a55",
+              900, "#9a9179",
+              1100, "#b4afa4",
+            ],
+          },
+        },
+        firstNonFill,
+      );
+      map.addLayer(
+        {
+          id: "relief-shade",
+          type: "hillshade",
+          source: "terrain",
+          paint: {
+            "hillshade-exaggeration": 0.7,
+            "hillshade-shadow-color": "#10200f",
+            "hillshade-highlight-color": "#e8efe0",
+            "hillshade-accent-color": "#2a3a22",
+          },
+        },
+        firstNonFill,
+      );
+
       // Sky and fog (experimental in MapLibre; needs terrain)
       map.setSky({
         "sky-color": "#8cbfe8",
