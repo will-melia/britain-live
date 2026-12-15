@@ -10,3 +10,11 @@ export const LICENCE_CHECKED = "2026-12-15";
 // Always visible, whatever the map shows. Full text per feed: THIRD_PARTY_NOTICES.md.
 export const MAP_ATTRIBUTION =
   "Map: OpenFreeMap, OpenMapTiles, data from OpenStreetMap contributors (ODbL)";
+
+// Terrain elevation tiles (Terrarium encoding, 512px). Browser loads them directly.
+export const TERRAIN_TILEJSON_URL = "https://tiles.mapterhorn.com/tilejson.json";
+// "© Mapterhorn" is added automatically from the tilejson; this adds the UK LiDAR sources.
+export const TERRAIN_ATTRIBUTION = "UK terrain: Environment Agency, Scottish Government, Welsh Government (OGL)";
+
+export const MAP_PITCH = 55;
+export const MAP_MAX_PITCH = 75;
