@@ -128,8 +128,13 @@ export function createNetwork(data: RailData) {
    */
   function findStation(query: string, near?: LonLat, metro = false): Station | null {
     const code = query.trim().toUpperCase();
+    // TfL adds notes to some names: "Abbey Wood (London)", "Paddington (H&C Line)-Underground".
+    const plain = query.replace(/\([^)]*\)|-Underground$| ELL$/g, "");
     let found =
-      byKey.get(`name:${normalise(query)}`) ?? byKey.get(`crs:${code}`) ?? byKey.get(`tiploc:${code}`);
+      byKey.get(`name:${normalise(query)}`) ??
+      byKey.get(`crs:${code}`) ??
+      byKey.get(`tiploc:${code}`) ??
+      byKey.get(`name:${normalise(plain)}`);
     if (!found) return null;
     const preferred = found.filter((s) => (metro ? s.metro : s.crs));
     if (preferred.length) found = preferred;

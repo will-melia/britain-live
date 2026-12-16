@@ -29,7 +29,7 @@ const net = createNetwork(data);
 const near = (a: number, b: number, tolerance = 1e-6) => assert.ok(Math.abs(a - b) <= tolerance, `${a} != ${b}`);
 
 test("finds stations by name, CRS or TIPLOC", () => {
-  for (const q of ["north", "NTH", "northjn", "North Station"]) assert.equal(net.findStation(q)?.crs, "NTH", q);
+  for (const q of ["north", "NTH", "northjn", "North Station", "North (London)", "North ELL"]) assert.equal(net.findStation(q)?.crs, "NTH", q);
   assert.equal(net.findStation("Nowhere"), null);
 });
 
