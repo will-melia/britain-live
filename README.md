@@ -19,6 +19,7 @@ Licences checked 2026-12-15. This is not legal advice; recheck before charging m
 | Grid carbon | Carbon Intensity API / NESO | CC BY 4.0 | 30 min |
 | Grid generation, demand | Elexon BMRS | BMRS licence | 30 min |
 | Rivers, floods (England) | Environment Agency | OGL v3.0 | 15 min |
+| London trains (console and terminal log only) | TfL Unified API | OGL v2.0 with TfL amendments | 60 s cache, only when the page is opened |
 | Rain radar, fog, cloud | Met Office open data (radar composite, UKV 2 km model) | CC BY-SA 4.0 | radar 5 min check, model hourly |
 | Map | OpenFreeMap, OpenStreetMap | ODbL 1.0 | browser loads tiles |
 
