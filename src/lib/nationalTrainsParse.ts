@@ -14,7 +14,16 @@ export type NationalTrain = {
   nextStanox: string;
   nextRunMins: number | null;
   reportedAt: number; // ms, when Network Rail queued the report
+  toc: string; // operator number
+  recent: string[]; // location numbers it has reported from, oldest first
+  recentAt: number[]; // ms, its latest report from each of those
 };
+
+// Where trains have gone next from each location, and the minutes that takes (null if not sent),
+// learnt from their reports.
+export type Links = Map<string, Map<string, number | null>>;
+
+const RECENT_MAX = 40; // enough to reach back past a long run of junctions
 
 type Row = Record<string, unknown>;
 
@@ -29,7 +38,7 @@ function variationText(status: string, mins: string) {
 
 // One Kafka message holds a JSON list of TRUST events (a lone object is accepted too). Updates
 // `trains` in place. Types used: 0003 movement, 0002 cancellation, 0007 change of id.
-export function applyMovements(trains: Map<string, NationalTrain>, payload: string): void {
+export function applyMovements(trains: Map<string, NationalTrain>, payload: string, links?: Links): void {
   let parsed: unknown;
   try {
     parsed = JSON.parse(payload);
@@ -60,16 +69,29 @@ export function applyMovements(trains: Map<string, NationalTrain>, payload: stri
       const reportedAt = Number(str(header.msg_queue_timestamp));
       const previous = trains.get(id);
       if (!reportedAt || (previous && previous.reportedAt > reportedAt)) continue;
+      const stanox = str(body.loc_stanox);
+      const nextStanox = str(body.next_report_stanox);
       const run = str(body.next_report_run_time);
+      const nextRunMins = run ? Number(run) : null;
+      if (links && stanox && nextStanox && stanox !== nextStanox) {
+        const onward = links.get(stanox) ?? new Map();
+        links.set(stanox, onward.set(nextStanox, nextRunMins ?? onward.get(nextStanox) ?? null));
+      }
+      const recent = previous?.recent ?? [];
+      const recentAt = previous?.recentAt ?? [];
+      const moved = recent.at(-1) !== stanox;
       trains.set(id, {
+        toc: str(body.toc_id),
+        recent: (moved ? [...recent, stanox] : recent).slice(-RECENT_MAX),
+        recentAt: (moved ? [...recentAt, reportedAt] : [...recentAt.slice(0, -1), reportedAt]).slice(-RECENT_MAX),
         id,
         headcode: id.slice(2, 6),
         event: str(body.event_type) === "ARRIVAL" ? "arrived" : "departed",
-        stanox: str(body.loc_stanox),
+        stanox,
         platform: str(body.platform),
         variation: variationText(str(body.variation_status), str(body.timetable_variation)),
-        nextStanox: str(body.next_report_stanox),
-        nextRunMins: run ? Number(run) : null,
+        nextStanox,
+        nextRunMins,
         reportedAt,
       });
     }

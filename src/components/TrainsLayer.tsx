@@ -5,14 +5,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { MovingTrain } from "@/app/api/trains/positions/route";
 import type { LonLat } from "@/lib/rail/position";
-import { alongTrack, fractionRun } from "@/lib/trainMotion";
+import { moveOnLeg, TRAIN_TICK_MS, type Furthest } from "@/lib/trainMotion";
 import { CARD_RANK, claimCard } from "./oneCard";
 import { LINE_COLOURS, OTHER_COLOUR, trainCard } from "./trainCard";
 
 type Response = { ageSec: number; trains?: MovingTrain[]; paths?: Record<string, LonLat[]>; error?: string | null };
 
 const REFETCH_MS = 30_000; // re-reads the shared server cache; the server decides when to call TfL
-const TICK_MS = 1000; // how often the trains are moved on
 const SOURCE = "london-trains";
 const CARD_GAP_PX = 22;
 const EDGE_PX = 8;
@@ -81,7 +80,7 @@ type Placed = MovingTrain & { at: LonLat; heading: number | null; slot: number }
 type Fetched = { trains: MovingTrain[]; paths: Record<string, LonLat[]>; ageSec: number; receivedAt: number };
 
 // Where every train has got to now. `furthest` stops a revised prediction backing one up.
-function moveTrains(data: Fetched, furthest: Map<string, { path: string; fraction: number }>): Placed[] {
+function moveTrains(data: Fetched, furthest: Furthest): Placed[] {
   const elapsed = (performance.now() - data.receivedAt) / 1000;
   const taken = new Map<string, number>();
   return [...data.trains]
@@ -91,14 +90,7 @@ function moveTrains(data: Fetched, furthest: Map<string, { path: string; fractio
       let heading: number | null = null;
       const coords = t.leg && data.paths[t.leg.path];
       if (t.leg && coords) {
-        let fraction = t.leg.state === "end" ? 1 : 0;
-        if (t.leg.state === "moving") {
-          const before = furthest.get(t.key);
-          fraction = fractionRun(t.dueSec - elapsed, t.leg.runSec);
-          if (before?.path === t.leg.path) fraction = Math.max(fraction, before.fraction);
-          furthest.set(t.key, { path: t.leg.path, fraction });
-        }
-        const point = alongTrack(coords, fraction);
+        const point = moveOnLeg(t.key, t.leg, coords, t.dueSec, elapsed, furthest);
         [at, heading] = [point.at, point.bearing];
       }
       const place = `${at[0].toFixed(4)},${at[1].toFixed(4)},${heading === null ? "" : Math.round(heading / 45) % 8}`;
@@ -133,7 +125,7 @@ export default function TrainsLayer({ map, visible }: { map: maplibregl.Map; vis
   const [data, setData] = useState<{ trains: Placed[]; ageSec: number }>({ trains: [], ageSec: 0 });
   const trainsRef = useRef<Placed[]>([]);
   const fetchedRef = useRef<Fetched | null>(null);
-  const furthestRef = useRef(new Map<string, { path: string; fraction: number }>());
+  const furthestRef = useRef<Furthest>(new Map());
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
 
   useEffect(() => {
@@ -199,7 +191,7 @@ export default function TrainsLayer({ map, visible }: { map: maplibregl.Map; vis
       if (!source || !fetchedRef.current || !visibleRef.current) return;
       trainsRef.current = moveTrains(fetchedRef.current, furthestRef.current);
       source.setData(toGeoJson(trainsRef.current));
-    }, TICK_MS);
+    }, TRAIN_TICK_MS);
     return () => {
       cancelled = true;
       clearInterval(refetch);

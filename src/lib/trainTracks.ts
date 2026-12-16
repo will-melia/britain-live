@@ -4,7 +4,8 @@ import { railNetwork } from "./rail/network.ts";
 
 // The track between two neighbouring stations, from the bundled OpenStreetMap network. Where
 // that cannot find a believable way, a straight line. Kept, as track does not move.
-type Place = { name: string; lat: number; lon: number };
+// `code` (a three-letter station code) finds a station more surely than its name, where known.
+type Place = { name: string; lat: number; lon: number; code?: string };
 
 const G = globalThis as unknown as { __trainTracks?: Map<string, LonLat[]> };
 
@@ -14,7 +15,7 @@ function find(from: Place, to: Place, metro: boolean): LonLat[] {
   const a: LonLat = [from.lon, from.lat];
   const b: LonLat = [to.lon, to.lat];
   const { path, skipped } = railNetwork().trainPath(
-    [{ station: from.name, time: 0 }, { station: to.name, time: 1 }],
+    [{ station: from.code || from.name, time: 0 }, { station: to.code || to.name, time: 1 }],
     { metro },
   );
   const { coords, dist } = path;

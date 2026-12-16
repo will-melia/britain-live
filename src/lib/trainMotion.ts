@@ -48,13 +48,52 @@ export const fractionRun = (arriveInSec: number, runSec: number) =>
 
 const HEADING_METRES = 60; // look this far along the track, so a kink at a platform does not decide
 
+// Each line's distances are worked out once: hundreds of trains are moved several times a second.
+const distances = new WeakMap<LonLat[], number[]>();
+
+export function distancesAlong(coords: LonLat[]): number[] {
+  let dist = distances.get(coords);
+  if (!dist) {
+    dist = [0];
+    for (let i = 1; i < coords.length; i++) dist.push(dist[i - 1] + metres(coords[i - 1], coords[i]));
+    distances.set(coords, dist);
+  }
+  return dist;
+}
+
 /** The point a fraction of the way along a line of coordinates, and which way it runs there. */
 export function alongTrack(coords: LonLat[], fraction: number): { at: LonLat; bearing: number } {
-  const dist = [0];
-  for (let i = 1; i < coords.length; i++) dist.push(dist[i - 1] + metres(coords[i - 1], coords[i]));
+  const dist = distancesAlong(coords);
   const length = dist[dist.length - 1];
   const path: TrainPath = { coords, dist, keys: [[0, 0], [1, length]] };
   const point = (d: number) => positionAt(path, length ? Math.min(1, Math.max(0, d / length)) : 0)!.at;
   const d = fraction * length;
   return { at: point(d), bearing: bearing(point(d - HEADING_METRES / 2), point(d + HEADING_METRES / 2)) };
+}
+
+/** How far along each train was last drawn, by train. */
+export type Furthest = Map<string, { path: string; fraction: number }>;
+
+export const TRAIN_TICK_MS = 250; // trains are moved on four times a second
+
+/**
+ * Where a train on a stretch of track is now, `elapsed` seconds after `dueSec` was worked out.
+ * `furthest` stops a revised prediction backing one up.
+ */
+export function moveOnLeg(
+  key: string,
+  leg: { path: string; state: Leg["state"]; runSec: number },
+  coords: LonLat[],
+  dueSec: number,
+  elapsed: number,
+  furthest: Furthest,
+): { at: LonLat; bearing: number } {
+  let fraction = leg.state === "end" ? 1 : 0;
+  if (leg.state === "moving") {
+    const before = furthest.get(key);
+    fraction = fractionRun(dueSec - elapsed, leg.runSec);
+    if (before?.path === leg.path) fraction = Math.max(fraction, before.fraction);
+    furthest.set(key, { path: leg.path, fraction });
+  }
+  return alongTrack(coords, fraction);
 }

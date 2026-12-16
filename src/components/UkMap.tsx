@@ -10,6 +10,7 @@ import { addBuildingTextures } from "./buildingTextures";
 import { addOcean } from "./oceanLayer";
 import { applyStreetStyle } from "./streetStyle";
 import TimeOfDay, { type TimeMode } from "./TimeOfDay";
+import NationalTrainsLayer from "./NationalTrainsLayer";
 import PlanesLayer from "./PlanesLayer";
 import RiversLayer from "./RiversLayer";
 import ShipsLayer from "./ShipsLayer";
@@ -160,6 +161,7 @@ export default function UkMap() {
   const [rivers, setRivers] = useState(true);
   const [ships, setShips] = useState(true);
   const [trains, setTrains] = useState(true);
+  const [nationalTrains, setNationalTrains] = useState(true);
   // Weather pictures start off: nothing is fetched until someone turns one on.
   const [radar, setRadar] = useState(false);
   const [fog, setFog] = useState(false);
@@ -368,6 +370,10 @@ export default function UkMap() {
           London trains
         </label>
         <label className="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" checked={nationalTrains} onChange={(e) => setNationalTrains(e.target.checked)} />
+          National Rail trains
+        </label>
+        <label className="flex cursor-pointer items-center gap-2">
           <input type="checkbox" checked={radar} onChange={(e) => setRadar(e.target.checked)} />
           Rain radar
         </label>
@@ -382,6 +388,7 @@ export default function UkMap() {
         {map && <WeatherMapsLayer map={map} enabled={{ radar, fog, cloud }} />}
         {map && <ShipsLayer map={map} visible={ships} />}
         {map && <TrainsLayer map={map} visible={trains} />}
+        {map && <NationalTrainsLayer map={map} visible={nationalTrains} />}
       </div>
     </div>
   );
