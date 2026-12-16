@@ -105,6 +105,9 @@ export const NWR_MOVEMENTS = {
   warmUpMs: 8_000,
   firstDataWaitMs: 25_000,
   retryAfterFailMs: 2 * 60_000,
+  saveEveryMs: 30_000,
+  // London Overground and Elizabeth line operator numbers: TfL's layer draws those.
+  tflOperators: ["30", "33"],
 } as const;
 
 // Open Waters AIS (ships). Anonymous access is free for non-commercial use only (pages read
