@@ -1,6 +1,6 @@
 // How far along the track each London train is. TfL gives only when it is due at the next
-// station, so the place between stations is an estimate. Pure: used by the server and, several
-// times a second, by the browser.
+// station, so the place between stations is an estimate. Pure: used by the server and, every
+// second, by the browser.
 import type { PlacedTrain } from "./trainPlaces";
 import { bearing, metres, positionAt, type LonLat, type TrainPath } from "./rail/position.ts";
 import type { Train } from "./trainsParse";
