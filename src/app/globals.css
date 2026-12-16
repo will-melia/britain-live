@@ -64,3 +64,75 @@ html[data-main="true"] header {
 .weather-chip span:first-child {
   font-size: 15px;
 }
+
+/* Flood warning markers (RiversLayer): blue pulsing circles around a flood water icon.
+   MapLibre positions the marker with a transform, so only the children are animated. */
+.flood-marker {
+  width: 36px;
+  height: 36px;
+  cursor: pointer;
+}
+.flood-marker-3 {
+  width: 28px;
+  height: 28px;
+}
+.flood-ring,
+.flood-icon {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+}
+.flood-ring {
+  border: 2px solid #38bdf8;
+  background: rgb(56 189 248 / 0.3);
+  animation: flood-pulse 2s ease-out infinite;
+  pointer-events: none;
+}
+.flood-ring:nth-child(2) {
+  animation-delay: 1s;
+}
+.flood-icon {
+  display: grid;
+  place-items: center;
+  background: #0369a1;
+  color: #fff;
+  border: 2px solid #e0f2fe;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.35);
+}
+.flood-icon svg {
+  width: 70%;
+  height: 70%;
+}
+/* Severe warnings pulse faster. */
+.flood-marker-1 .flood-ring {
+  animation-duration: 1.2s;
+}
+.flood-marker-1 .flood-ring:nth-child(2) {
+  animation-delay: 0.6s;
+}
+@keyframes flood-pulse {
+  from {
+    transform: scale(1);
+    opacity: 1;
+  }
+  to {
+    transform: scale(2.6);
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .flood-ring {
+    animation: none;
+    transform: scale(1.35);
+  }
+}
+
+.river-popup {
+  color: #171717;
+  max-height: 14rem;
+  overflow-y: auto;
+  white-space: pre-line;
+}
+.river-popup p {
+  margin-top: 0.35rem;
+}

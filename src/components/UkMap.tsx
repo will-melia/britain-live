@@ -8,6 +8,7 @@ import MapSearch from "./MapSearch";
 import NightLayer from "./NightLayer";
 import TimeOfDay, { type TimeMode } from "./TimeOfDay";
 import PlanesLayer from "./PlanesLayer";
+import RiversLayer from "./RiversLayer";
 import WeatherLayer from "./WeatherLayer";
 import WeatherMapsLayer from "./WeatherMapsLayer";
 import {
@@ -108,6 +109,7 @@ export default function UkMap() {
   const [railways, setRailways] = useState(true);
   const [planes, setPlanes] = useState(true);
   const [weather, setWeather] = useState(true);
+  const [rivers, setRivers] = useState(true);
   // Weather pictures start off: nothing is fetched until someone turns one on.
   const [radar, setRadar] = useState(false);
   const [fog, setFog] = useState(false);
@@ -276,6 +278,7 @@ export default function UkMap() {
           <MapControls map={map} />
           <PlanesLayer map={map} visible={planes} />
           <WeatherLayer map={map} visible={weather} />
+          <RiversLayer map={map} visible={rivers} />
           <NightLayer map={map} dark={dark} />
           <TimeOfDay map={map} mode={timeMode} onModeChange={setTimeMode} onDarkness={onDarkness} />
         </>
@@ -296,6 +299,10 @@ export default function UkMap() {
         <label className="flex cursor-pointer items-center gap-2">
           <input type="checkbox" checked={weather} onChange={(e) => setWeather(e.target.checked)} />
           Weather
+        </label>
+        <label className="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" checked={rivers} onChange={(e) => setRivers(e.target.checked)} />
+          Rivers &amp; floods
         </label>
         <label className="flex cursor-pointer items-center gap-2">
           <input type="checkbox" checked={radar} onChange={(e) => setRadar(e.target.checked)} />

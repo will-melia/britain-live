@@ -72,3 +72,13 @@ export const MET_OFFICE = {
     "Met Office data © Crown copyright, CC BY-SA 4.0. Reprojected and coloured for this map (changes made).",
   licenceUrl: "https://creativecommons.org/licenses/by-sa/4.0/",
 } as const;
+
+// Environment Agency real-time flood-monitoring API (OGL v3.0, no key). Rules: context/data-feeds.md.
+export const ENV_AGENCY = {
+  baseUrl: "https://environment.data.gov.uk/flood-monitoring",
+  cacheTtlMs: 15 * 60_000, // warnings and latest readings
+  referenceTtlMs: 24 * 3_600_000, // station and flood area locations rarely change
+  maxReadingAgeMs: 24 * 3_600_000,
+  timeoutMs: 30_000,
+  attribution: "This uses Environment Agency flood and river level data from the real-time data API (Beta).",
+} as const;

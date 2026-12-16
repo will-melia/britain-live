@@ -11,4 +11,6 @@ Licences checked 2026-12-15. One row is added per feed as its layer is built.
 | Airliner 3D model (public/models/airliner.glb, from Poly Pizza) | CC BY 3.0 (to confirm on the model page before release) | "Airplane" by Google, via Poly Pizza (poly.pizza/m/a3XrQkLNna9) | bundled file, no runtime calls | Yes with attribution |
 | Open-Meteo (weather, 20 cities) | CC BY 4.0 data; free API is non-commercial | Weather data by Open-Meteo.com, CC BY 4.0, changes noted. | 15 min, one batched call | Only on a paid plan |
 
-Pending: planes (provider under review), Carbon Intensity API, Elexon BMRS, Environment Agency.
+| Environment Agency real-time flood-monitoring API (river levels, flood warnings; England, beta) | OGL v3.0 | This uses Environment Agency flood and river level data from the real-time data API (Beta). | 15 min; station and area locations daily | Yes with attribution |
+
+Pending: planes (provider under review), Carbon Intensity API, Elexon BMRS.

@@ -2,7 +2,7 @@
 
 A live digital twin of Britain on one map (planes, weather, power grid, rivers) with an AI layer that spots anomalies and explains them with citations to the data.
 
-> Status: Day 1. The UK map with attribution works. Data layers are not built yet.
+> Status: early build. The UK map, planes, weather, weather maps, and rivers and flood warnings (England, beta, not safety-critical) work. Grid, ticker and AI brief are not built yet.
 
 ## Design rule
 
