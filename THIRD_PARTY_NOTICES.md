@@ -5,6 +5,7 @@ Licences checked 2026-12-15. One row is added per feed as its layer is built.
 | Feed | Licence | Required attribution | Poll | Commercial use |
 |---|---|---|---|---|
 | OpenFreeMap / OpenMapTiles / OpenStreetMap | ODbL 1.0 | OpenFreeMap, OpenMapTiles, data from OpenStreetMap contributors | tiles load in the browser | Yes per OpenFreeMap FAQ; no SLA |
+| OpenStreetMap rail, Underground, light rail and tram geometry (bundled file `src/data/rail-network.json.gz`, built by `scripts/build-rail.mjs` through the Overpass API) | ODbL 1.0; the file is a derived database, offered under ODbL | © OpenStreetMap contributors (on the map attribution) | built by hand, no runtime calls | Yes with attribution and share-alike |
 | MapLibre GL JS | BSD-3-Clause | Keep the map attribution control | n/a | Yes |
 | Met Office open data on AWS (UK radar composite, UKV 2 km model: fog and cloud) | CC BY-SA 4.0 | Met Office data © Crown copyright, CC BY-SA 4.0. Reprojected and coloured for this map (changes made). Shown next to the layers with a licence link. The rendered pictures are offered under CC BY-SA 4.0 too. | radar every 5 min check, model hourly | Yes with attribution and share-alike; free, unsupported, no SLA |
 | GeoNames (UK place search, bundled file, no runtime calls) | CC BY 4.0 | Place names from GeoNames, geonames.org, CC BY 4.0 | build-time only | Yes with attribution |

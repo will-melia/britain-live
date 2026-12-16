@@ -57,7 +57,16 @@ const isRoadLayer = (id: string) => /^(road|bridge|tunnel)_/.test(id) && !isStyl
 // Our own railway layers, drawn from the same OpenFreeMap vector tiles (no extra feed).
 // class=rail is National Rail style track; class=transit is metro, tram and light rail.
 // Tunnels are the underground sections (London Underground and other metros, rail tunnels).
-const RAIL_LAYERS = ["railway-surface", "railway-metro", "railway-underground"] as const;
+const RAIL_LAYERS = [
+  "railway-surface",
+  "railway-ballast",
+  "railway-sleepers",
+  "railway-rails",
+  "railway-metro",
+  "railway-underground",
+] as const;
+// Closer than this, a surface line is drawn as a track (ballast, sleepers, two rails).
+const TRACK_ZOOM = 14;
 
 function addRailLayers(map: maplibregl.Map) {
   const firstSymbol = map.getStyle().layers?.find((l) => l.type === "symbol")?.id;
@@ -72,9 +81,42 @@ function addRailLayers(map: maplibregl.Map) {
       ...base,
       id: "railway-surface",
       minzoom: 6,
+      maxzoom: TRACK_ZOOM,
       filter: ["all", ["==", ["get", "class"], "rail"], notTunnel],
       layout,
       paint: { "line-color": "#7c3a5c", "line-width": width(1.2, 4) },
+    },
+    firstSymbol,
+  );
+  // Sizes in pixels grow with the map. Drawn a little wider than life so they read when tilted.
+  const grow = (z14: number, z18: number): maplibregl.ExpressionSpecification => [
+    "interpolate", ["exponential", 1.6], ["zoom"], TRACK_ZOOM, z14, 18, z18,
+  ];
+  const track = {
+    ...base,
+    minzoom: TRACK_ZOOM,
+    filter: ["all", ["==", ["get", "class"], "rail"], notTunnel] as maplibregl.FilterSpecification,
+    // Butt ends: round caps would turn each sleeper into a dot.
+    layout: { "line-cap": "butt" as const, "line-join": "round" as const },
+  };
+  map.addLayer(
+    { ...track, id: "railway-ballast", paint: { "line-color": "#a39a8d", "line-width": grow(5, 22) } },
+    firstSymbol,
+  );
+  map.addLayer(
+    {
+      ...track,
+      id: "railway-sleepers",
+      // Dash lengths are multiples of the line width.
+      paint: { "line-color": "#4d3b2c", "line-width": grow(4.5, 19), "line-dasharray": [0.18, 0.32] },
+    },
+    firstSymbol,
+  );
+  map.addLayer(
+    {
+      ...track,
+      id: "railway-rails",
+      paint: { "line-color": "#2f333a", "line-width": grow(0.7, 2), "line-gap-width": grow(1.8, 9) },
     },
     firstSymbol,
   );
