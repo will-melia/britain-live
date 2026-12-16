@@ -3,6 +3,8 @@
 import * as maplibregl from "maplibre-gl";
 import { useEffect, useRef, useState } from "react";
 import type { Ship } from "@/lib/shipsParse";
+import { fitPopup } from "./infoCard";
+import { CARD_RANK, claimCard } from "./oneCard";
 import { KINDS, shipCard } from "./shipCard";
 import { SHIPS_MODEL_LAYER, SHIPS_MODEL_MIN_ZOOM, createShipsModelLayer, type ShipsModelLayer } from "./shipsModelLayer";
 
@@ -103,27 +105,29 @@ export default function ShipsLayer({ map, visible }: { map: maplibregl.Map; visi
     // The terrain source is added in the map's load handler, so it marks a map that is ready.
     const whenReady = () => (map.getSource("terrain") ? draw() : void map.once("load", draw));
 
+    const close = () => void popupRef.current?.remove();
     const onClick = (e: maplibregl.MapLayerMouseEvent) => {
       const ship = e.features?.[0]?.properties as Ship | undefined;
       if (!ship) return;
       // Vector properties drop null values, so look the ship up again.
-      openCard(ship.mmsi);
+      openCard(ship.mmsi, e.originalEvent);
     };
-    const openCard = (mmsi: number) => {
+    const openCard = (mmsi: number, click: Event) => {
       const full = ships.find((s) => s.mmsi === mmsi);
-      if (!full) return;
+      if (!full || !claimCard(close, CARD_RANK.ship, click)) return;
       popupRef.current?.remove();
-      popupRef.current = new maplibregl.Popup({ className: "ship-popup", maxWidth: "none", offset: 14 })
+      popupRef.current = new maplibregl.Popup({ className: "card-popup", maxWidth: "none", offset: 14 })
         .setLngLat([full.lon, full.lat])
         .setDOMContent(shipCard(full, Date.now()))
         .addTo(map);
+      fitPopup(map, popupRef.current);
     };
     // The 3D boats are not map features, so they are picked from where they were drawn.
     const pickModel = (e: maplibregl.MapMouseEvent) =>
       visibleRef.current && map.getZoom() >= SHIPS_MODEL_MIN_ZOOM ? (modelsRef.current?.pick(e.point.x, e.point.y) ?? null) : null;
     const onModelClick = (e: maplibregl.MapMouseEvent) => {
       const mmsi = pickModel(e);
-      if (mmsi !== null) openCard(mmsi);
+      if (mmsi !== null) openCard(mmsi, e.originalEvent);
     };
     // Only take back a cursor this layer set, so plane hovering is left alone.
     let overBoat = false;

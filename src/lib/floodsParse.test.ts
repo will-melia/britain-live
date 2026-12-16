@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { joinLevels, parseAreas, parseFloods, parseStations } from "./floodsParse.ts";
+import { joinLevels, parseAreas, parseFloods, parseStations, withTrend } from "./floodsParse.ts";
 
 const areas = parseAreas([{ notation: "A", lat: 52, long: -2 }, { notation: "B", lat: 53, long: -1 }]);
 
@@ -38,4 +38,25 @@ test("joins the latest level to its station and drops old readings", () => {
     86_400_000,
   );
   assert.deepEqual(levels.map((l) => [l.name, l.value]), [["fresh", 1.2]]);
+});
+
+test("keeps each gauge's typical range and remembers the reading before", () => {
+  const stations = parseStations([
+    {
+      lat: 52,
+      long: -2,
+      riverName: "River Test",
+      label: "gauge",
+      measures: [{ "@id": "m", parameter: "level", qualifier: "Stage", unitName: "m" }],
+      stageScale: { typicalRangeLow: 0.2, typicalRangeHigh: 1.1, maxOnRecord: { value: 3.4 } },
+    },
+  ]);
+  const at = (time: string, value: number) =>
+    joinLevels(stations, [{ measure: "m", value, dateTime: `2026-12-16T${time}:00Z` }], Date.parse("2026-12-16T12:00:00Z"), 86_400_000);
+  const first = at("11:00", 1);
+  assert.deepEqual([first[0].typicalLow, first[0].typicalHigh, first[0].recordHigh, first[0].previous], [0.2, 1.1, 3.4, null]);
+  const second = withTrend(first, at("11:15", 1.3));
+  assert.equal(second[0].previous?.value, 1);
+  // The same reading again keeps the earlier one, so the trend does not reset to "steady".
+  assert.equal(withTrend(second, at("11:15", 1.3))[0].previous?.value, 1);
 });

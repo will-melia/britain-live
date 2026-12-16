@@ -5,6 +5,10 @@ import { useEffect, useRef, useState } from "react";
 import { ENV_AGENCY } from "@/lib/feeds";
 import type { Flood, RiverLevel } from "@/lib/floodsParse";
 import { pitchForZoom } from "@/lib/config";
+import { floodCard } from "./floodCard";
+import { gaugeCard } from "./gaugeCard";
+import { fitPopup } from "./infoCard";
+import { CARD_RANK, claimCard } from "./oneCard";
 
 type RiversResponse = { ageSec: number; stale: boolean; floods?: Flood[]; levels?: RiverLevel[]; error?: string | null };
 
@@ -16,39 +20,21 @@ const HIT = "river-levels-hit"; // invisible, wider than the dot so it is easy t
 // Flood water icon: a house standing in waves. Static markup only.
 const ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11 12 4l8 7"/><path d="M7 9.5V13M17 9.5V13"/><path d="M2 16.5q2.5-2 5 0t5 0 5 0 5 0"/><path d="M2 20.5q2.5-2 5 0t5 0 5 0 5 0"/></svg>`;
 
-const when = (iso: string) =>
-  new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-
-// Popup contents are built with textContent: the text comes from upstream.
-function popupContent(title: string, lines: string[]) {
-  const root = document.createElement("div");
-  root.className = "river-popup";
-  const h = document.createElement("strong");
-  h.textContent = title;
-  root.append(h);
-  for (const line of lines) {
-    const p = document.createElement("p");
-    p.textContent = line;
-    root.append(p);
-  }
-  return root;
-}
-
-function floodMarker(flood: Flood) {
+function floodMarker(map: maplibregl.Map, flood: Flood) {
   const el = document.createElement("button");
   el.type = "button";
   el.className = `flood-marker flood-marker-${flood.severity}`;
   el.title = `${flood.severityLabel}: ${flood.area}`;
   el.setAttribute("aria-label", el.title);
   el.innerHTML = `<span class="flood-ring"></span><span class="flood-ring"></span><span class="flood-icon">${ICON}</span>`;
-  const popup = new maplibregl.Popup({ offset: 22, maxWidth: "300px" }).setDOMContent(
-    popupContent(flood.severityLabel, [
-      flood.area,
-      `${flood.water}${flood.tidal ? " (tidal)" : ""}. Raised ${when(flood.raisedAt)}.`,
-      flood.message,
-      ENV_AGENCY.attribution,
-    ]),
-  );
+  const popup = new maplibregl.Popup({ className: "card-popup", maxWidth: "none", offset: 22 }).setDOMContent(floodCard(flood));
+  const close = () => void popup.remove();
+  // Runs before the map's click handlers, so anything under the marker stays shut.
+  el.addEventListener("click", (e) => claimCard(close, CARD_RANK.flood, e));
+  popup.on("open", () => {
+    claimCard(close); // also covers the keyboard and the flood list
+    fitPopup(map, popup);
+  });
   return new maplibregl.Marker({ element: el, anchor: "center" }).setLngLat([flood.lon, flood.lat]).setPopup(popup);
 }
 
@@ -57,7 +43,7 @@ const toGeoJson = (levels: RiverLevel[]): GeoJSON.FeatureCollection => ({
   features: levels.map((l) => ({
     type: "Feature",
     geometry: { type: "Point", coordinates: [l.lon, l.lat] },
-    properties: { ...l },
+    properties: { id: l.id },
   })),
 });
 
@@ -122,19 +108,18 @@ export default function RiversLayer({ map, visible }: { map: maplibregl.Map; vis
     // The terrain source is added in the map's load handler, so it marks a map that is ready.
     const whenReady = () => (map.getSource("terrain") ? drawLevels() : void map.once("load", drawLevels));
 
+    let popup: maplibregl.Popup | null = null;
+    const close = () => void popup?.remove();
     const onClick = (e: maplibregl.MapLayerMouseEvent) => {
-      const l = e.features?.[0]?.properties as RiverLevel | undefined;
-      if (!l) return;
-      new maplibregl.Popup({ maxWidth: "260px" })
+      // Look the gauge up again: vector properties drop nulls and flatten objects.
+      const l = levels.find((x) => x.id === e.features?.[0]?.properties.id);
+      if (!l || !claimCard(close, CARD_RANK.gauge, e.originalEvent)) return;
+      popup?.remove();
+      popup = new maplibregl.Popup({ className: "card-popup", maxWidth: "none", offset: 12 })
         .setLngLat([l.lon, l.lat])
-        .setDOMContent(
-          popupContent(l.name, [
-            `River gauge on ${l.river}${l.town ? `, near ${l.town}` : ""}.`,
-            `Level ${l.value.toFixed(2)} ${l.unit}, measured ${when(l.at)}.`,
-            ENV_AGENCY.attribution,
-          ]),
-        )
+        .setDOMContent(gaugeCard(l))
         .addTo(map);
+      fitPopup(map, popup);
     };
     const onEnter = () => (map.getCanvas().style.cursor = "pointer");
     const onLeave = () => (map.getCanvas().style.cursor = "");
@@ -155,7 +140,7 @@ export default function RiversLayer({ map, visible }: { map: maplibregl.Map; vis
           clear();
           // Least severe first, so severe warnings are drawn on top.
           for (const f of [...d.floods].reverse()) {
-            const marker = floodMarker(f).addTo(map);
+            const marker = floodMarker(map, f).addTo(map);
             marker.getElement().style.display = visibleRef.current ? "" : "none";
             current.set(f.id, marker);
           }
@@ -178,6 +163,7 @@ export default function RiversLayer({ map, visible }: { map: maplibregl.Map; vis
       cancelled = true;
       clearInterval(refetch);
       clear();
+      popup?.remove();
       map.off("load", drawLevels);
       map.off("click", HIT, onClick);
       map.off("mouseenter", HIT, onEnter);

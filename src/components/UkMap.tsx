@@ -296,7 +296,7 @@ export default function UkMap() {
         </label>
         <label className="flex cursor-pointer items-center gap-2">
           <input type="checkbox" checked={planes} onChange={(e) => setPlanes(e.target.checked)} />
-          Planes
+          Planes &amp; helicopters
         </label>
         <label className="flex cursor-pointer items-center gap-2">
           <input type="checkbox" checked={weather} onChange={(e) => setWeather(e.target.checked)} />
