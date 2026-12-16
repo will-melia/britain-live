@@ -16,6 +16,8 @@ export type Plane = {
   aircraftType: string | null; // ICAO type code, e.g. A320
   vertRateMs: number | null; // climb (+) or descent (-), metres per second
   posAgeSec: number | null; // how old the position was when adsb.lol answered
+  category: string | null; // ADS-B emitter category; A7 is a rotorcraft
+  squawk: string | null; // transponder code
 };
 
 export type PlanesSnapshot = {
@@ -99,6 +101,8 @@ export function normalise(raw: unknown): Plane | null {
     aircraftType: str(a.t),
     vertRateMs: vr === null ? null : Math.round(vr * 0.00508 * 10) / 10, // ft/min to m/s
     posAgeSec: num(a.seen_pos),
+    category: str(a.category),
+    squawk: str(a.squawk),
   };
 }
 
