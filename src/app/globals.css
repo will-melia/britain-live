@@ -136,3 +136,101 @@ html[data-main="true"] header {
 .river-popup p {
   margin-top: 0.35rem;
 }
+
+/* Ship popup card. --ship is the colour of the ship type. */
+.ship-popup { z-index: 40; }
+.ship-popup .maplibregl-popup-content {
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+  pointer-events: auto;
+}
+.ship-popup .maplibregl-popup-tip { display: none; }
+.ship-popup .maplibregl-popup-close-button {
+  z-index: 1;
+  top: 8px;
+  right: 8px;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  color: #cbd5e1;
+  font-size: 18px;
+  line-height: 1;
+}
+.ship-popup .maplibregl-popup-close-button:hover { background: rgb(255 255 255 / 0.12); color: #fff; }
+.ship-card {
+  width: 288px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--ship) 45%, transparent);
+  border-radius: 18px;
+  background: linear-gradient(170deg, #13233b, #070d18 70%);
+  color: #e2e8f0;
+  font: 12px/1.35 ui-sans-serif, system-ui, sans-serif;
+  box-shadow: 0 18px 40px rgb(0 0 0 / 0.5), 0 0 24px color-mix(in srgb, var(--ship) 28%, transparent);
+  animation: ship-card-in 0.25s ease-out;
+}
+.ship-card h3, .ship-card p { margin: 0; }
+.ship-head { display: flex; align-items: center; gap: 10px; padding: 12px 40px 8px 14px; }
+.ship-flag { font-size: 28px; line-height: 1; }
+.ship-title { min-width: 0; }
+.ship-title h3 { font-size: 16px; font-weight: 800; letter-spacing: 0.03em; overflow-wrap: anywhere; }
+.ship-title p { color: var(--ship); font-size: 11px; font-weight: 600; }
+.ship-scene {
+  position: relative;
+  background: linear-gradient(transparent, color-mix(in srgb, var(--ship) 16%, transparent));
+}
+.ship-scene svg { display: block; width: 100%; }
+.ship-art { fill: var(--ship); }
+.ship-wave { fill: #0e4a72; animation: ship-wave 3s linear infinite; }
+.ship-wave-back { fill: #1d6fa5; opacity: 0.55; animation-duration: 4.5s; animation-direction: reverse; }
+.ship-pill {
+  position: absolute;
+  top: 2px;
+  right: 10px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgb(2 6 23 / 0.75);
+  font-size: 11px;
+  font-weight: 600;
+}
+.ship-pill::before { content: ""; width: 7px; height: 7px; border-radius: 999px; background: #94a3b8; }
+.ship-pill-moving::before { background: #4ade80; box-shadow: 0 0 8px #4ade80; animation: ship-blink 1.6s ease-in-out infinite; }
+.ship-stats { display: grid; grid-template-columns: repeat(3, 1fr); background: #0e4a72; gap: 1px; }
+.ship-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 8px 4px;
+  background: #0a1526;
+}
+.ship-big { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.ship-compass svg { display: block; width: 34px; height: 34px; }
+.ship-dial { fill: none; stroke: #334155; stroke-width: 2; }
+.ship-ticks { stroke: #64748b; stroke-width: 1.5; }
+.ship-needle { fill: var(--ship); }
+.ship-label { color: #7d8da5; font-size: 10px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
+.ship-field { display: flex; flex-direction: column; min-width: 0; }
+.ship-value { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.ship-missing { color: #52627a; font-weight: 400; }
+.ship-voyage {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid rgb(255 255 255 / 0.08);
+}
+.ship-arrow { color: var(--ship); font-size: 18px; }
+.ship-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; padding: 10px 14px; }
+.ship-card .ship-foot { padding: 7px 14px 9px; background: rgb(0 0 0 / 0.3); color: #7d8da5; font-size: 10px; }
+
+@keyframes ship-card-in { from { opacity: 0; transform: translateY(8px) scale(0.96); } }
+@keyframes ship-wave { to { transform: translateX(40px); } }
+@keyframes ship-blink { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) {
+  .ship-card, .ship-wave, .ship-pill-moving::before { animation: none; }
+}

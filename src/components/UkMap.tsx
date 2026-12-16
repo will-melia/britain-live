@@ -9,6 +9,7 @@ import NightLayer from "./NightLayer";
 import TimeOfDay, { type TimeMode } from "./TimeOfDay";
 import PlanesLayer from "./PlanesLayer";
 import RiversLayer from "./RiversLayer";
+import ShipsLayer from "./ShipsLayer";
 import WeatherLayer from "./WeatherLayer";
 import WeatherMapsLayer from "./WeatherMapsLayer";
 import {
@@ -110,6 +111,7 @@ export default function UkMap() {
   const [planes, setPlanes] = useState(true);
   const [weather, setWeather] = useState(true);
   const [rivers, setRivers] = useState(true);
+  const [ships, setShips] = useState(true);
   // Weather pictures start off: nothing is fetched until someone turns one on.
   const [radar, setRadar] = useState(false);
   const [fog, setFog] = useState(false);
@@ -305,6 +307,10 @@ export default function UkMap() {
           Rivers &amp; floods
         </label>
         <label className="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" checked={ships} onChange={(e) => setShips(e.target.checked)} />
+          Ships
+        </label>
+        <label className="flex cursor-pointer items-center gap-2">
           <input type="checkbox" checked={radar} onChange={(e) => setRadar(e.target.checked)} />
           Rain radar
         </label>
@@ -317,6 +323,7 @@ export default function UkMap() {
           Cloud
         </label>
         {map && <WeatherMapsLayer map={map} enabled={{ radar, fog, cloud }} />}
+        {map && <ShipsLayer map={map} visible={ships} />}
       </div>
     </div>
   );
