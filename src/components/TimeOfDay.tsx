@@ -4,7 +4,7 @@ import type { Map as MapLibreMap } from "maplibre-gl";
 import { useEffect, useRef, useState } from "react";
 import { darkness, formatLux, lightPhase, luxForElevation, sunElevation } from "@/lib/sun";
 
-export type TimeMode = "live" | "night";
+export type TimeMode = "live" | "day" | "night";
 
 const timeFmt = new Intl.DateTimeFormat("en-GB", {
   timeZone: "Europe/London",
@@ -20,10 +20,12 @@ const dateFmt = new Intl.DateTimeFormat("en-GB", {
   month: "short",
 });
 
-// Night preview jumps the clock to 01:00 UTC on the current UTC date, then lets it tick.
-function nightOffsetMs(now: number): number {
+// Previews jump the clock to a fixed UTC hour on the current UTC date, then let it tick.
+const PREVIEW_HOUR_UTC: Record<Exclude<TimeMode, "live">, number> = { day: 12, night: 1 };
+
+function previewOffsetMs(mode: Exclude<TimeMode, "live">, now: number): number {
   const d = new Date(now);
-  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 1, 0, 0) - now;
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), PREVIEW_HOUR_UTC[mode]) - now;
 }
 
 // Clock in the corner (UK time) plus the modelled light level at the middle of the map.
@@ -44,7 +46,7 @@ export default function TimeOfDay({
   const offset = useRef(0);
 
   useEffect(() => {
-    offset.current = mode === "night" ? nightOffsetMs(Date.now()) : 0;
+    offset.current = mode === "live" ? 0 : previewOffsetMs(mode, Date.now());
     const tick = () => setNow(Date.now() + offset.current);
     tick();
     const id = setInterval(tick, 1000);
@@ -101,11 +103,13 @@ export default function TimeOfDay({
         <span>Sun {elevation.toFixed(1)}°</span>
         <span className="flex gap-1 rounded-xl bg-black/30 p-0.5">
           {seg("live", "Live")}
+          {seg("day", "Day")}
           {seg("night", "Night")}
         </span>
       </div>
       <p className="mt-1 text-[10px] leading-tight text-neutral-500">
-        {mode === "night" ? "Night preview, not the real time. " : ""}
+        {mode === "day" && "Day preview, not the real time. "}
+        {mode === "night" && "Night preview, not the real time. "}
         Modelled from sun position: clear sky, no moon or cloud.
       </p>
     </div>
