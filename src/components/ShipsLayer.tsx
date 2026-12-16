@@ -4,6 +4,7 @@ import * as maplibregl from "maplibre-gl";
 import { useEffect, useRef, useState } from "react";
 import type { Ship } from "@/lib/shipsParse";
 import { fitPopup } from "./infoCard";
+import { CARD_RANK, claimCard } from "./oneCard";
 import { KINDS, shipCard } from "./shipCard";
 
 type ShipsResponse = { ageSec: number; stale: boolean; ships?: Ship[]; error?: string | null };
@@ -93,12 +94,13 @@ export default function ShipsLayer({ map, visible }: { map: maplibregl.Map; visi
     // The terrain source is added in the map's load handler, so it marks a map that is ready.
     const whenReady = () => (map.getSource("terrain") ? draw() : void map.once("load", draw));
 
+    const close = () => void popupRef.current?.remove();
     const onClick = (e: maplibregl.MapLayerMouseEvent) => {
       const ship = e.features?.[0]?.properties as Ship | undefined;
       if (!ship) return;
       // Vector properties drop null values, so look the ship up again.
       const full = ships.find((s) => s.mmsi === ship.mmsi);
-      if (!full) return;
+      if (!full || !claimCard(close, CARD_RANK.ship, e.originalEvent)) return;
       popupRef.current?.remove();
       popupRef.current = new maplibregl.Popup({ className: "card-popup", maxWidth: "none", offset: 14 })
         .setLngLat([full.lon, full.lat])

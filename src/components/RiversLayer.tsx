@@ -8,6 +8,7 @@ import { pitchForZoom } from "@/lib/config";
 import { floodCard } from "./floodCard";
 import { gaugeCard } from "./gaugeCard";
 import { fitPopup } from "./infoCard";
+import { CARD_RANK, claimCard } from "./oneCard";
 
 type RiversResponse = { ageSec: number; stale: boolean; floods?: Flood[]; levels?: RiverLevel[]; error?: string | null };
 
@@ -27,7 +28,13 @@ function floodMarker(map: maplibregl.Map, flood: Flood) {
   el.setAttribute("aria-label", el.title);
   el.innerHTML = `<span class="flood-ring"></span><span class="flood-ring"></span><span class="flood-icon">${ICON}</span>`;
   const popup = new maplibregl.Popup({ className: "card-popup", maxWidth: "none", offset: 22 }).setDOMContent(floodCard(flood));
-  popup.on("open", () => fitPopup(map, popup));
+  const close = () => void popup.remove();
+  // Runs before the map's click handlers, so anything under the marker stays shut.
+  el.addEventListener("click", (e) => claimCard(close, CARD_RANK.flood, e));
+  popup.on("open", () => {
+    claimCard(close); // also covers the keyboard and the flood list
+    fitPopup(map, popup);
+  });
   return new maplibregl.Marker({ element: el, anchor: "center" }).setLngLat([flood.lon, flood.lat]).setPopup(popup);
 }
 
@@ -102,10 +109,11 @@ export default function RiversLayer({ map, visible }: { map: maplibregl.Map; vis
     const whenReady = () => (map.getSource("terrain") ? drawLevels() : void map.once("load", drawLevels));
 
     let popup: maplibregl.Popup | null = null;
+    const close = () => void popup?.remove();
     const onClick = (e: maplibregl.MapLayerMouseEvent) => {
       // Look the gauge up again: vector properties drop nulls and flatten objects.
       const l = levels.find((x) => x.id === e.features?.[0]?.properties.id);
-      if (!l) return;
+      if (!l || !claimCard(close, CARD_RANK.gauge, e.originalEvent)) return;
       popup?.remove();
       popup = new maplibregl.Popup({ className: "card-popup", maxWidth: "none", offset: 12 })
         .setLngLat([l.lon, l.lat])
