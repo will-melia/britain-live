@@ -40,7 +40,8 @@ function floorIndex<T>(items: T[], x: number, value: (item: T) => number): numbe
  */
 export function positionAt(path: TrainPath, t: number, behind = 0): { at: LonLat; bearing: number } | null {
   const { coords, dist, keys } = path;
-  if (!keys.length || coords.length < 2 || t < keys[0][0] || t > keys[keys.length - 1][0]) return null;
+  // Written this way round so that a time that is not a number is refused too.
+  if (!keys.length || coords.length < 2 || !(t >= keys[0][0] && t <= keys[keys.length - 1][0])) return null;
   const k = floorIndex(keys, t, (key) => key[0]);
   const [t0, d0] = keys[k];
   const [t1, d1] = keys[Math.min(k + 1, keys.length - 1)];

@@ -157,8 +157,41 @@ test("picks the namesake that fits the journey, even for the first stop", () => 
 test("real network: names written either way round, and the Cumbrian coast is unbroken", () => {
   const net = railNetwork();
   assert.equal(net.findStation("London Charing Cross")?.crs, "CHX");
-  assert.equal(net.findStation("Waterloo", [[-0.11, 51.5]])?.crs, "WAT");
+  assert.equal(net.findStation("Waterloo", [[[-0.11, 51.5]]])?.crs, "WAT");
   const stops = ["Whitehaven", "Corkickle"].map((station, i) => ({ station, time: i }));
   const { path } = net.trainPath(stops);
+  assert.ok(path.dist[path.dist.length - 1] < 3000);
+});
+
+test("copes with untidy input: order, bad times and an unreachable first stop", () => {
+  const island = createNetwork({
+    nodes: [...data.nodes, [90000, 5200000], [91000, 5200000]],
+    edges: [...data.edges, [4, 5, 0]],
+    stations: [...data.stations, { name: "Island", crs: "ISL", at: [90000, 5200000], nodes: [4] }],
+  });
+  const { path, skipped } = island.trainPath([
+    { station: "Island", time: 0 },
+    { station: "East", time: 20_000, depart: 1_000 },
+    { station: "West", time: 10_000 },
+    { station: "North", time: Number.NaN },
+  ]);
+  assert.deepEqual(skipped, ["North", "Island"]);
+  assert.deepEqual(path.keys.map(([time]) => time), [10_000, 20_000, 20_000]);
+  assert.deepEqual(path.coords[0], [0, 52]);
+  assert.equal(positionAt(path, Number.NaN), null);
+});
+
+test("real network: full TfL names, and the Newport on the way to Cardiff", () => {
+  const net = railNetwork();
+  for (const name of ["Oxford Circus Underground Station", "Canary Wharf DLR Station", "Wimbledon Tram Stop"])
+    assert.ok(net.findStation(name), name);
+  const stops = ["RDG", "Newport (South Wales)", "Cardiff Central"].map((station, i) => ({ station, time: i }));
+  const { path } = net.trainPath(stops);
+  assert.ok(path.dist[path.dist.length - 1] < 200_000);
+});
+
+test("real network: a station where lines cross without joining still serves each line", () => {
+  const stops = ["Canning Town", "Royal Victoria"].map((station, i) => ({ station, time: i }));
+  const { path } = railNetwork().trainPath(stops, { metro: true });
   assert.ok(path.dist[path.dist.length - 1] < 3000);
 });

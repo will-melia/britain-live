@@ -62,8 +62,9 @@ const normalise = (name: string) =>
     .replace(/[^a-z0-9]+/g, "");
 
 // Both TfL and OpenStreetMap add notes to names: "Abbey Wood (London)", "New Cross ELL",
-// "Hammersmith (District and Piccadilly lines)".
-const plainName = (name: string) => name.replace(/\([^)]*\)|-Underground$| ELL$/g, "");
+// "Victoria Underground Station", "Hammersmith (District and Piccadilly lines)".
+const plainName = (name: string) =>
+  name.replace(/\([^)]*\)/g, "").replace(/(-Underground| ELL| Underground Station| DLR Station| Tram Stop)\s*$/, "");
 
 export function createNetwork(data: RailData) {
   const nodes: LonLat[] = data.nodes.map(([x, y]) => [x / 1e5, y / 1e5]);
@@ -95,6 +96,14 @@ export function createNetwork(data: RailData) {
     const turn: [number, number] = [headingFrom(pts), headingFrom([...pts].reverse())];
     return { from, to, dir, metro: metroEdges.has(n), pts, len, turn };
   });
+
+  // Which connected piece of track each node is on, so we never search for what cannot be reached.
+  const piece = nodes.map((_, i) => i);
+  const pieceOf = (n: number) => {
+    while (piece[n] !== n) n = piece[n] = piece[piece[n]];
+    return n;
+  };
+  for (const e of edges) piece[pieceOf(e.from)] = pieceOf(e.to);
 
   const head = (d: number) => (d & 1 ? edges[d >> 1].from : edges[d >> 1].to);
   const points = (d: number) => (d & 1 ? [...edges[d >> 1].pts].reverse() : edges[d >> 1].pts);
@@ -152,18 +161,21 @@ export function createNetwork(data: RailData) {
     return stops.length ? stops : found;
   }
 
-  const distanceTo = (s: Station, points: LonLat[]) => Math.min(...points.map((p) => metres(s.at, p)));
+  /** How far `s` is from the stops around it: from each group of possible places, the nearest. */
+  const detour = (s: Station, around: LonLat[][]) =>
+    around.reduce((sum, places) => sum + Math.min(...places.map((p) => metres(s.at, p))), 0);
 
   /**
-   * The station called `query`. Where several share a name, the one nearest any of `near`, then
-   * the one on the right network (main line, or `metro`).
+   * The station called `query`. Where several share a name, the one that best fits between the
+   * stops `around` it, then the one on the right network (main line, or `metro`). A CRS or
+   * TIPLOC code avoids the guesswork.
    */
-  function findStation(query: string, near: LonLat[] = [], metro = false): Station | null {
+  function findStation(query: string, around: LonLat[][] = [], metro = false): Station | null {
     let found = matches(query);
     if (!found.length) return null;
-    if (near.length) {
-      const closest = found.reduce((a, b) => (distanceTo(b, near) < distanceTo(a, near) ? b : a));
-      found = found.filter((s) => metres(s.at, closest.at) < SAME_PLACE_M);
+    if (around.length) {
+      const best = found.reduce((a, b) => (detour(b, around) < detour(a, around) ? b : a));
+      found = found.filter((s) => metres(s.at, best.at) < SAME_PLACE_M);
     }
     const preferred = found.filter((s) => (metro ? s.metro : s.crs && !s.metro));
     if (preferred.length) found = preferred;
@@ -258,16 +270,39 @@ export function createNetwork(data: RailData) {
     const reached: { stop: Stop; arrivals: Arrival[] }[] = [];
     let previous: Station | null = null;
 
-    for (const [i, stop] of stops.entries()) {
-      // The first stop has no stop behind it, so the ones ahead say which namesake is meant.
-      const near = previous ? [previous.at] : (stops.slice(i + 1).map((s) => matches(s.station)).find((m) => m.length) ?? []).map((s) => s.at);
-      const station = findStation(stop.station, near, metro);
+    // Feeds do not promise order or sense in their times.
+    const timed: Stop[] = [];
+    for (const stop of stops) {
+      if (Number.isFinite(stop.time)) timed.push(stop);
+      else skipped.push(stop.station);
+    }
+    timed.sort((a, b) => a.time - b.time);
+
+    // How many stops each piece of track serves, so that one odd stop (even the first) cannot
+    // strand the train. A station can touch several pieces, where lines cross without joining.
+    const serving = new Map<number, number>();
+    for (const stop of timed)
+      for (const p of new Set((findStation(stop.station, [], metro)?.nodes ?? []).map(pieceOf)))
+        serving.set(p, (serving.get(p) ?? 0) + 1);
+    const most = Math.max(0, ...serving.values());
+
+    for (const [i, stop] of timed.entries()) {
+      // Namesakes are told apart by the stops either side.
+      const next = timed.slice(i + 1).map((s) => matches(s.station)).find((m) => m.length);
+      const around = [previous ? [previous.at] : [], next?.map((s) => s.at) ?? []].filter((g) => g.length);
+      const station = findStation(stop.station, around, metro);
       const last = reached[reached.length - 1];
-      const arrivals: Arrival[] = !station
+      // Only platforms on track that leads on from where the train is, so that nothing
+      // unreachable is ever searched for.
+      const open = last && new Set(last.arrivals.map((a) => pieceOf(a.node)));
+      const usable = (station?.nodes ?? []).filter((n) =>
+        open ? open.has(pieceOf(n)) : serving.get(pieceOf(n)) === most,
+      );
+      const arrivals: Arrival[] = !station || !usable.length
         ? []
         : last
-          ? route(last.arrivals, previous!, station, metro)
-                    : station.nodes.map((node) => {
+          ? route(last.arrivals, previous!, { ...station, nodes: usable }, metro)
+          : usable.map((node) => {
               const cost = SHORT_OF_STATION * metres(nodes[node], station.at);
               return { d: null, node, cost, legs: [], from: null };
             });
@@ -301,8 +336,10 @@ export function createNetwork(data: RailData) {
       if (chosen[i] !== chosen[i - 1]) for (const d of chosen[i].legs) for (const p of points(d)) append(p);
       // The first stop has no track under it yet: it is at distance 0.
       const here = dist[dist.length - 1] ?? 0;
-      keys.push([stop.time, here]);
-      if (stop.depart !== undefined) keys.push([stop.depart, here]);
+      // Never back in time: a departure can overlap the next arrival.
+      const add = (t: number) => keys.push([Math.max(t, keys[keys.length - 1]?.[0] ?? t), here]);
+      add(stop.time);
+      if (stop.depart !== undefined && Number.isFinite(stop.depart)) add(stop.depart);
     });
     return { path: { coords, dist, keys }, skipped };
   }
