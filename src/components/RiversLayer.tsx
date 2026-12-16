@@ -11,6 +11,7 @@ type RiversResponse = { ageSec: number; stale: boolean; floods?: Flood[]; levels
 const REFETCH_MS = 5 * 60_000; // re-reads the shared server cache; the server decides when to call upstream
 const NEW_WITHIN_MS = 24 * 3_600_000;
 const SOURCE = "river-levels";
+const HIT = "river-levels-hit"; // invisible, wider than the dot so it is easy to click
 
 // Flood water icon: a house standing in waves. Static markup only.
 const ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11 12 4l8 7"/><path d="M7 9.5V13M17 9.5V13"/><path d="M2 16.5q2.5-2 5 0t5 0 5 0 5 0"/><path d="M2 20.5q2.5-2 5 0t5 0 5 0 5 0"/></svg>`;
@@ -74,7 +75,9 @@ export default function RiversLayer({ map, visible }: { map: maplibregl.Map; vis
       m.getElement().style.display = visible ? "" : "none";
       if (!visible) m.getPopup()?.remove();
     }
-    if (map.getLayer(SOURCE)) map.setLayoutProperty(SOURCE, "visibility", visible ? "visible" : "none");
+    for (const id of [SOURCE, HIT]) {
+      if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", visible ? "visible" : "none");
+    }
   }, [map, visible]);
 
   useEffect(() => {
@@ -107,6 +110,14 @@ export default function RiversLayer({ map, visible }: { map: maplibregl.Map; vis
           "circle-stroke-width": 1.5,
         },
       });
+      map.addLayer({
+        id: HIT,
+        type: "circle",
+        source: SOURCE,
+        minzoom: 8,
+        layout: { visibility: visibleRef.current ? "visible" : "none" },
+        paint: { "circle-radius": 14, "circle-opacity": 0 },
+      });
     };
     // The terrain source is added in the map's load handler, so it marks a map that is ready.
     const whenReady = () => (map.getSource("terrain") ? drawLevels() : void map.once("load", drawLevels));
@@ -117,7 +128,8 @@ export default function RiversLayer({ map, visible }: { map: maplibregl.Map; vis
       new maplibregl.Popup({ maxWidth: "260px" })
         .setLngLat([l.lon, l.lat])
         .setDOMContent(
-          popupContent(`${l.river} at ${l.name}`, [
+          popupContent(l.name, [
+            `River gauge on ${l.river}${l.town ? `, near ${l.town}` : ""}.`,
             `Level ${l.value.toFixed(2)} ${l.unit}, measured ${when(l.at)}.`,
             ENV_AGENCY.attribution,
           ]),
@@ -126,9 +138,9 @@ export default function RiversLayer({ map, visible }: { map: maplibregl.Map; vis
     };
     const onEnter = () => (map.getCanvas().style.cursor = "pointer");
     const onLeave = () => (map.getCanvas().style.cursor = "");
-    map.on("click", SOURCE, onClick);
-    map.on("mouseenter", SOURCE, onEnter);
-    map.on("mouseleave", SOURCE, onLeave);
+    map.on("click", HIT, onClick);
+    map.on("mouseenter", HIT, onEnter);
+    map.on("mouseleave", HIT, onLeave);
 
     const load = () =>
       fetch("/api/rivers")
@@ -167,9 +179,9 @@ export default function RiversLayer({ map, visible }: { map: maplibregl.Map; vis
       clearInterval(refetch);
       clear();
       map.off("load", drawLevels);
-      map.off("click", SOURCE, onClick);
-      map.off("mouseenter", SOURCE, onEnter);
-      map.off("mouseleave", SOURCE, onLeave);
+      map.off("click", HIT, onClick);
+      map.off("mouseenter", HIT, onEnter);
+      map.off("mouseleave", HIT, onLeave);
     };
   }, [map]);
 
