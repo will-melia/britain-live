@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import MapControls from "./MapControls";
 import MapSearch from "./MapSearch";
 import NightLayer from "./NightLayer";
+import { addOcean } from "./oceanLayer";
 import TimeOfDay, { type TimeMode } from "./TimeOfDay";
 import PlanesLayer from "./PlanesLayer";
 import RiversLayer from "./RiversLayer";
@@ -146,6 +147,7 @@ export default function UkMap() {
       if (Math.abs(map.getPitch() - target) > 0.05) map.setPitch(target);
     });
 
+    let stopOcean = () => {};
     map.on("load", () => {
       addRailLayers(map);
       // Terrain
@@ -174,6 +176,8 @@ export default function UkMap() {
         map.setPaintProperty(id, prop, colour);
         if (id === "landuse_residential") map.setPaintProperty(id, "fill-opacity", 0.7);
       }
+
+      stopOcean = addOcean(map);
 
       // Height-tinted land (lowland dark green -> highland olive/grey) plus hillshade.
       const firstNonFill = map
@@ -242,6 +246,7 @@ export default function UkMap() {
     setMap(map);
     return () => {
       setMap(null);
+      stopOcean();
       map.remove();
     };
   }, []);

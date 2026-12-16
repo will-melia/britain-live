@@ -23,6 +23,7 @@ Licences checked 2026-12-15. One row is added per feed as its layer is built.
 
 | Environment Agency real-time flood-monitoring API (river levels, flood warnings; England, beta) | OGL v3.0 | This uses Environment Agency flood and river level data from the real-time data API (Beta). | 15 min; station and area locations daily | Yes with attribution |
 | TfL Unified API arrival predictions (London Underground, Overground, Elizabeth line, trams; browser console and terminal log only; not registered yet) | OGL v2.0 with TfL amendments | Powered by TfL Open Data. Contains OS data © Crown copyright and database rights 2016 and Geomni UK Map data © and database rights [2019] | 60 s cache, one call per mode | Yes with attribution |
+| NOAA NCEI ETOPO 2022 (seabed depth, baked into `public/ocean-depth.png` by `scripts/bake-ocean-depth.py`) | US government work, public domain | None required. Citation: NOAA National Centers for Environmental Information, 2022: ETOPO 2022 15 Arc-Second Global Relief Model, doi.org/10.25921/fd45-gt74. Not for navigation. | bundled file, no runtime calls | Yes |
 
 | Open Waters AIS (ship positions; AISHub, volunteer receivers, BarentsWatch; AISStream records are dropped) | Per source: volunteer database ODbL 1.0; BarentsWatch NLOD 2.0; AISHub terms | Open Waters AIS (openwaters.io/ais). Data: AISHub contributors (aishub.net). BarentsWatch, Norwegian Coastal Administration. | 60 s cache, two calls | No: anonymous access is non-commercial. A paid plan is needed before ads or charging |
 
