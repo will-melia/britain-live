@@ -4,10 +4,11 @@ export const ADSB = {
   baseUrl: "https://api.adsb.lol",
   // Header name from the adsb.lol OpenAPI spec (checked 2026-12-15).
   keyHeader: "x-api-key",
-  // adsb.lol has no bounding box, only circles of up to 250nm. Two circles cover the UK;
-  // for now we poll the south one only (Scilly to the Humber). North is centre 57.6, -4.0.
+  // adsb.lol has no bounding box, only circles of up to 250nm, and none holds the whole UK.
+  // One circle centred on the Irish Sea side of Cumbria covers most of it. It misses Shetland,
+  // Orkney, the far north and north-west of Scotland, Scilly and the tip of Cornwall.
   circles: {
-    south: { lat: 52.6, lon: -2.8, radiusNm: 250 },
+    uk: { lat: 54.0, lon: -3.0, radiusNm: 250 },
   },
   // Anonymous key: 500 requests/day. One circle every 360s would be 240/day, so the
   // cache TTL is the real limiter. Raise the quota and lower this when a bigger key arrives.
@@ -81,4 +82,33 @@ export const ENV_AGENCY = {
   maxReadingAgeMs: 24 * 3_600_000,
   timeoutMs: 30_000,
   attribution: "This uses Environment Agency flood and river level data from the real-time data API (Beta).",
+} as const;
+
+// TfL Unified API arrival predictions (London only, OGL v2.0 with TfL amendments). Not GPS
+// positions. Used without a key for now; register before any public launch (the licence applies
+// from registration). Attribution: "Powered by TfL Open Data".
+export const TFL = {
+  baseUrl: "https://api.tfl.gov.uk",
+  modes: ["tube", "overground", "elizabeth-line", "tram"],
+  // One call per mode, so at most 4 calls a minute, about 5 MB each time.
+  cacheTtlMs: 60_000,
+  retryAfterFailMs: 2 * 60_000,
+  timeoutMs: 20_000,
+} as const;
+
+// Open Waters AIS (ships). Anonymous access is free for non-commercial use only (pages read
+// 2026-12-16): a paid plan is needed before ads or charging. Rules: context/data-feeds.md.
+export const OPEN_WATERS = {
+  baseUrl: "https://ais.openwaters.io",
+  // [minLat, minLon, maxLat, maxLon]. Anonymous area queries are capped at 100 square degrees,
+  // so the UK is two boxes.
+  boxes: [
+    [49.8, -8.7, 55, 2],
+    [55, -8.7, 60.9, 2],
+  ],
+  // Two calls a minute at most; the anonymous limit is 20 area queries a minute.
+  cacheTtlMs: 60_000,
+  retryAfterFailMs: 2 * 60_000,
+  maxPositionAgeMs: 30 * 60_000,
+  timeoutMs: 40_000,
 } as const;

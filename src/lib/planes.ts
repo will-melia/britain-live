@@ -16,6 +16,8 @@ export type Plane = {
   aircraftType: string | null; // ICAO type code, e.g. A320
   vertRateMs: number | null; // climb (+) or descent (-), metres per second
   posAgeSec: number | null; // how old the position was when adsb.lol answered
+  category: string | null; // ADS-B emitter category; A7 is a rotorcraft
+  squawk: string | null; // transponder code
 };
 
 export type PlanesSnapshot = {
@@ -99,13 +101,15 @@ export function normalise(raw: unknown): Plane | null {
     aircraftType: str(a.t),
     vertRateMs: vr === null ? null : Math.round(vr * 0.00508 * 10) / 10, // ft/min to m/s
     posAgeSec: num(a.seen_pos),
+    category: str(a.category),
+    squawk: str(a.squawk),
   };
 }
 
 async function fetchUpstream(state: State) {
   const key = process.env.ADSB_API_KEY;
   if (!key) throw new Error("ADSB_API_KEY is not set");
-  const c = ADSB.circles.south;
+  const c = ADSB.circles.uk;
   const res = await fetch(`${ADSB.baseUrl}/v2/point/${c.lat}/${c.lon}/${c.radiusNm}`, {
     headers: { [ADSB.keyHeader]: key },
     signal: AbortSignal.timeout(ADSB.timeoutMs),
@@ -122,7 +126,7 @@ async function fetchUpstream(state: State) {
   const planes = (body.ac ?? []).map(normalise).filter((p): p is Plane => p !== null);
   state.snapshot = {
     source: "adsb.lol",
-    circle: "south",
+    circle: "uk",
     fetchedAt: new Date().toISOString(),
     count: planes.length,
     planes,

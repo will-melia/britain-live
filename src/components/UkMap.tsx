@@ -6,9 +6,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import MapControls from "./MapControls";
 import MapSearch from "./MapSearch";
 import NightLayer from "./NightLayer";
+import { addOcean } from "./oceanLayer";
 import TimeOfDay, { type TimeMode } from "./TimeOfDay";
 import PlanesLayer from "./PlanesLayer";
 import RiversLayer from "./RiversLayer";
+import ShipsLayer from "./ShipsLayer";
 import WeatherLayer from "./WeatherLayer";
 import WeatherMapsLayer from "./WeatherMapsLayer";
 import {
@@ -152,6 +154,7 @@ export default function UkMap() {
   const [planes, setPlanes] = useState(true);
   const [weather, setWeather] = useState(true);
   const [rivers, setRivers] = useState(true);
+  const [ships, setShips] = useState(true);
   // Weather pictures start off: nothing is fetched until someone turns one on.
   const [radar, setRadar] = useState(false);
   const [fog, setFog] = useState(false);
@@ -186,6 +189,7 @@ export default function UkMap() {
       if (Math.abs(map.getPitch() - target) > 0.05) map.setPitch(target);
     });
 
+    let stopOcean = () => {};
     map.on("load", () => {
       addRailLayers(map);
       // Terrain
@@ -214,6 +218,8 @@ export default function UkMap() {
         map.setPaintProperty(id, prop, colour);
         if (id === "landuse_residential") map.setPaintProperty(id, "fill-opacity", 0.7);
       }
+
+      stopOcean = addOcean(map);
 
       // Height-tinted land (lowland dark green -> highland olive/grey) plus hillshade.
       const firstNonFill = map
@@ -282,6 +288,7 @@ export default function UkMap() {
     setMap(map);
     return () => {
       setMap(null);
+      stopOcean();
       map.remove();
     };
   }, []);
@@ -336,7 +343,7 @@ export default function UkMap() {
         </label>
         <label className="flex cursor-pointer items-center gap-2">
           <input type="checkbox" checked={planes} onChange={(e) => setPlanes(e.target.checked)} />
-          Planes
+          Planes &amp; helicopters
         </label>
         <label className="flex cursor-pointer items-center gap-2">
           <input type="checkbox" checked={weather} onChange={(e) => setWeather(e.target.checked)} />
@@ -345,6 +352,10 @@ export default function UkMap() {
         <label className="flex cursor-pointer items-center gap-2">
           <input type="checkbox" checked={rivers} onChange={(e) => setRivers(e.target.checked)} />
           Rivers &amp; floods
+        </label>
+        <label className="flex cursor-pointer items-center gap-2">
+          <input type="checkbox" checked={ships} onChange={(e) => setShips(e.target.checked)} />
+          Ships
         </label>
         <label className="flex cursor-pointer items-center gap-2">
           <input type="checkbox" checked={radar} onChange={(e) => setRadar(e.target.checked)} />
@@ -359,6 +370,7 @@ export default function UkMap() {
           Cloud
         </label>
         {map && <WeatherMapsLayer map={map} enabled={{ radar, fog, cloud }} />}
+        {map && <ShipsLayer map={map} visible={ships} />}
       </div>
     </div>
   );
