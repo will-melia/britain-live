@@ -82,3 +82,15 @@ export const ENV_AGENCY = {
   timeoutMs: 30_000,
   attribution: "This uses Environment Agency flood and river level data from the real-time data API (Beta).",
 } as const;
+
+// TfL Unified API arrival predictions (London only, OGL v2.0 with TfL amendments). Not GPS
+// positions. Used without a key for now; register before any public launch (the licence applies
+// from registration). Attribution: "Powered by TfL Open Data".
+export const TFL = {
+  baseUrl: "https://api.tfl.gov.uk",
+  modes: ["tube", "overground", "elizabeth-line", "tram"],
+  // One call per mode, so at most 4 calls a minute, about 5 MB each time.
+  cacheTtlMs: 60_000,
+  retryAfterFailMs: 2 * 60_000,
+  timeoutMs: 20_000,
+} as const;
