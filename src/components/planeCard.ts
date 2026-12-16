@@ -22,7 +22,7 @@ export type Plane = {
 const M_TO_FT = 3.28084;
 const MS_TO_KT = 1.94384;
 const PLANE_COLOUR = "#fbbf24";
-const HELICOPTER_COLOUR = "#2dd4bf"; // the card only; on the map they look like planes
+const HELICOPTER_COLOUR = "#2dd4bf";
 
 // Side-on silhouettes, nose to the right. Static markup only.
 const AIRLINER =

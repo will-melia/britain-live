@@ -11,7 +11,8 @@ const HELICOPTERS: Record<string, string> = {
   A189: "Leonardo AW189", EH10: "Leonardo AW101 Merlin", B06: "Bell 206", B212: "Bell 212", B407: "Bell 407",
   B412: "Bell 412", B429: "Bell 429", B505: "Bell 505", S76: "Sikorsky S-76", S92: "Sikorsky S-92",
   H60: "Sikorsky Black Hawk", H47: "Boeing Chinook", H64: "Boeing Apache", EXPL: "MD Explorer",
-  NH90: "NH90",
+  NH90: "NH90", AS3B: "Airbus Super Puma L2", H160: "Airbus H160", BK17: "MBB BK117", S61: "Sikorsky S-61",
+  S70: "Sikorsky S-70", UH1: "Bell UH-1", CABR: "Guimbal Cabri G2", MM16: "Magni M16 gyroplane",
 };
 
 const AEROPLANES: Record<string, string> = {
