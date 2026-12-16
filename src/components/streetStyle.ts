@@ -4,7 +4,10 @@ import type { ExpressionSpecification, FilterSpecification, Map as MapLibreMap }
 // the road and shop labels behind them. Drawn from the OpenFreeMap tiles we already load.
 
 // From this zoom the style's own road lines give way to tarmac.
-const ROAD_ZOOM = 15;
+const ROAD_ZOOM = 14;
+// In a tilted view the far tiles are a level or two below the map's zoom, and a layer is only built for a
+// tile at or above its minzoom. So the road layers start lower and stay invisible until ROAD_ZOOM.
+const BUILD_ZOOM = 12;
 const PAVEMENT_GROUND = "#b9b6ae";
 const PAVEMENT_EDGE = "#d8d4ca";
 const TARMAC = "#55585e";
@@ -42,12 +45,14 @@ const rank: ExpressionSpecification = ["match", ["get", "class"], "motorway", 6,
 
 const pixels = (metres: ExpressionSpecification): ExpressionSpecification => [
   "interpolate", ["exponential", 2], ["zoom"],
+  14, ["*", metres, PX_PER_M_Z15 / 2],
   15, ["*", metres, PX_PER_M_Z15],
   20, ["*", metres, PX_PER_M_Z15 * 32],
 ];
 
 const onBridge: ExpressionSpecification = ["==", ["get", "brunnel"], "bridge"];
 const onGround: ExpressionSpecification = ["match", ["get", "brunnel"], ["bridge", "tunnel"], false, true];
+const fromRoadZoom: ExpressionSpecification = ["step", ["zoom"], 0, ROAD_ZOOM, 1];
 const isRoad: ExpressionSpecification = ["match", ["get", "class"], ROAD_CLASSES, true, false];
 
 function addGround(map: MapLibreMap) {
@@ -75,17 +80,17 @@ function addGround(map: MapLibreMap) {
 function addRoads(map: MapLibreMap) {
   // Under the rail lines, so level crossings and rail bridges still show.
   const before = map.getLayer("road_major_rail") ? "road_major_rail" : undefined;
-  const source = { type: "line" as const, source: "openmaptiles", "source-layer": "transportation", minzoom: ROAD_ZOOM };
+  const source = { type: "line" as const, source: "openmaptiles", "source-layer": "transportation", minzoom: BUILD_ZOOM };
   const layout = { "line-cap": "round" as const, "line-join": "round" as const, "line-sort-key": rank };
   // Ground roads first, then bridges on top of them.
   for (const [suffix, where] of [["", onGround], ["_bridge", onBridge]] as const) {
     const filter: FilterSpecification = ["all", isRoad, where];
     map.addLayer(
-      { ...source, id: `road_real${suffix}_casing`, filter, layout, paint: { "line-color": PAVEMENT_EDGE, "line-width": pixels(casingWidth) } },
+      { ...source, id: `road_real${suffix}_casing`, filter, layout, paint: { "line-color": PAVEMENT_EDGE, "line-width": pixels(casingWidth), "line-opacity": fromRoadZoom } },
       before,
     );
     map.addLayer(
-      { ...source, id: `road_real${suffix}`, filter, layout, paint: { "line-color": TARMAC, "line-width": pixels(carriageway) } },
+      { ...source, id: `road_real${suffix}`, filter, layout, paint: { "line-color": TARMAC, "line-width": pixels(carriageway), "line-opacity": fromRoadZoom } },
       before,
     );
   }
@@ -93,7 +98,7 @@ function addRoads(map: MapLibreMap) {
     {
       ...source,
       id: "road_real_centre",
-      minzoom: 16,
+      minzoom: ROAD_ZOOM,
       // Centre line on two-way main roads only; most side streets have none.
       filter: [
         "all",
@@ -105,6 +110,7 @@ function addRoads(map: MapLibreMap) {
         "line-color": "#e8e6df",
         "line-width": ["interpolate", ["exponential", 2], ["zoom"], 16, 0.8, 20, 4],
         "line-dasharray": [6, 6],
+        "line-opacity": ["step", ["zoom"], 0, 16, 1],
       },
     },
     before,
