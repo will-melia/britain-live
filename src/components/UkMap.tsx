@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import MapControls from "./MapControls";
 import MapSearch from "./MapSearch";
 import NightLayer from "./NightLayer";
+import { addBuildingTextures } from "./buildingTextures";
 import TimeOfDay, { type TimeMode } from "./TimeOfDay";
 import PlanesLayer from "./PlanesLayer";
 import RiversLayer from "./RiversLayer";
@@ -236,6 +237,7 @@ export default function UkMap() {
         map.setPaintProperty("building-3d", "fill-extrusion-height", ["*", 2, ["coalesce", ["get", "render_height"], 0]]);
         map.setPaintProperty("building-3d", "fill-extrusion-base", ["*", 2, ["coalesce", ["get", "render_min_height"], 0]]);
         map.setPaintProperty("building-3d", "fill-extrusion-vertical-gradient", true);
+        addBuildingTextures(map);
       }
     });
 
