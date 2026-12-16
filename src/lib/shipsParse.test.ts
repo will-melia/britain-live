@@ -71,3 +71,13 @@ test("leaves out details the ship has not set", () => {
   assert.deepEqual([ship.imo, ship.lengthM, ship.status, ship.eta, ship.flag], [null, null, "", "", ""]);
   assert.equal(formatEta("12-17 24:60"), "17 Dec");
 });
+
+test("drops a length no ship could have, along with its beam", () => {
+  const now = Date.parse("2026-12-16T12:00:00Z");
+  const feature = {
+    geometry: { coordinates: [-0.12, 51.5] },
+    properties: { kind: "vessel", source: "aishub", mmsi: 235000000, seen: "2026-12-16T11:59:00Z", length: 512, beam: 64 },
+  };
+  const [ship] = toShips([feature], now, 600_000);
+  assert.deepEqual([ship.lengthM, ship.widthM], [null, null]);
+});
