@@ -3,9 +3,16 @@ import { TFL } from "./feeds";
 import { toTrains, type Train } from "./trainsParse";
 
 export type TrainsSnapshot = { fetchedAt: string; trains: Train[] };
+// Per train: the station it is heading for, and the one it was heading for before that.
+export type Sighting = { next: string; previous?: string };
 export type TrainsResult = { snapshot: TrainsSnapshot | null; error: string | null };
 
-type State = { snapshot: TrainsSnapshot | null; lastError: string | null; failedAt: number };
+type State = {
+  snapshot: TrainsSnapshot | null;
+  lastError: string | null;
+  failedAt: number;
+  sightings?: Map<string, Sighting>;
+};
 
 const G = globalThis as unknown as { __trainsState?: State; __trainsInflight?: Promise<void> };
 
@@ -24,7 +31,16 @@ async function refresh(state: State) {
   try {
     const rows = (await Promise.all(TFL.modes.map(fetchMode))).flat();
     const now = Date.now();
-    state.snapshot = { fetchedAt: new Date(now).toISOString(), trains: toTrains(rows, now) };
+    const trains = toTrains(rows, now);
+    const sightings = new Map<string, Sighting>();
+    for (const t of trains) {
+      const key = `${t.lineId}|${t.id}`;
+      const next = t.stops[0]?.id;
+      const old = state.sightings?.get(key);
+      if (next) sightings.set(key, old && old.next === next ? old : { next, previous: old?.next });
+    }
+    state.sightings = sightings;
+    state.snapshot = { fetchedAt: new Date(now).toISOString(), trains };
     state.lastError = null;
   } catch (e) {
     state.lastError = e instanceof Error ? e.message : String(e);
@@ -45,4 +61,8 @@ export async function getTrains(): Promise<TrainsResult> {
     await G.__trainsInflight;
   }
   return { snapshot: state.snapshot, error: state.lastError };
+}
+
+export function sightings(): Map<string, Sighting> {
+  return G.__trainsState?.sightings ?? new Map();
 }

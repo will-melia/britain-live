@@ -92,8 +92,19 @@ export const TFL = {
   modes: ["tube", "overground", "elizabeth-line", "tram"],
   // One call per mode, so at most 4 calls a minute, about 5 MB each time.
   cacheTtlMs: 60_000,
+  // Station order and positions per line: about 19 calls, once a day.
+  routeTtlMs: 24 * 3_600_000,
   retryAfterFailMs: 2 * 60_000,
   timeoutMs: 20_000,
+} as const;
+
+// Network Rail Train Movements (TRUST) from the Rail Data Marketplace, OGL v3.0, licensed for
+// use in the UK. A live Kafka stream: one connection per server, login in .env.local.
+export const NWR_MOVEMENTS = {
+  maxAgeMs: 30 * 60_000, // a train not reported for this long is dropped
+  warmUpMs: 8_000,
+  firstDataWaitMs: 25_000,
+  retryAfterFailMs: 2 * 60_000,
 } as const;
 
 // Open Waters AIS (ships). Anonymous access is free for non-commercial use only (pages read

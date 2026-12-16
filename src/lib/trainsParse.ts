@@ -4,12 +4,14 @@
 export type Train = {
   mode: string;
   line: string;
+  lineId: string;
   id: string; // TfL vehicleId; only unique within a line
   nextStation: string;
   expectedArrival: string; // ISO time
   platform: string;
   destination: string;
   location: string; // TfL's own words, Underground only
+  stops: { id: string; at: number }[]; // stations still ahead, soonest first (TfL station ids)
 };
 
 type Row = Record<string, unknown>;
@@ -39,12 +41,17 @@ export function toTrains(rows: unknown[], now: number): Train[] {
     return {
       mode: str(r.modeName),
       line: str(r.lineName),
+      lineId: str(r.lineId),
       id: str(r.vehicleId),
       nextStation: short(str(r.stationName)),
       expectedArrival: str(r.expectedArrival),
       platform: str(r.platformName),
       destination: short(str(r.destinationName) || str(r.towards)),
       location: str(r.currentLocation),
+      stops: list
+        .filter((x) => at(x) >= now - PASSED_MS && str(x.naptanId))
+        .map((x) => ({ id: str(x.naptanId), at: at(x) }))
+        .filter((s, i, all) => all.findIndex((o) => o.id === s.id) === i),
     };
   });
   return trains.sort((a, b) => a.line.localeCompare(b.line) || a.id.localeCompare(b.id));
