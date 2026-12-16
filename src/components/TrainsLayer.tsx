@@ -12,9 +12,7 @@ import { LINE_COLOURS, OTHER_COLOUR, trainCard } from "./trainCard";
 type Response = { ageSec: number; trains?: MovingTrain[]; paths?: Record<string, LonLat[]>; error?: string | null };
 
 const REFETCH_MS = 30_000; // re-reads the shared server cache; the server decides when to call TfL
-const TICK_MS = 250; // how often the trains are moved on when zoomed in
-const FAR_TICKS = 4; // zoomed out the movement is too small to see, so only every fourth tick
-const SMOOTH_ZOOM = 13;
+const TICK_MS = 250; // how often the trains are moved on
 const SOURCE = "london-trains";
 const CARD_GAP_PX = 22;
 const EDGE_PX = 8;
@@ -196,10 +194,7 @@ export default function TrainsLayer({ map, visible }: { map: maplibregl.Map; vis
 
     load();
     const refetch = setInterval(load, REFETCH_MS);
-    let ticks = 0;
     const tick = setInterval(() => {
-      ticks += 1;
-      if (map.getZoom() < SMOOTH_ZOOM && ticks % FAR_TICKS) return;
       const source = map.getSource<maplibregl.GeoJSONSource>(SOURCE);
       if (!source || !fetchedRef.current || !visibleRef.current) return;
       trainsRef.current = moveTrains(fetchedRef.current, furthestRef.current);

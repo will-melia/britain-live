@@ -48,10 +48,22 @@ export const fractionRun = (arriveInSec: number, runSec: number) =>
 
 const HEADING_METRES = 60; // look this far along the track, so a kink at a platform does not decide
 
+// Each line's distances are worked out once: hundreds of trains are moved several times a second.
+const distances = new WeakMap<LonLat[], number[]>();
+
+export function distancesAlong(coords: LonLat[]): number[] {
+  let dist = distances.get(coords);
+  if (!dist) {
+    dist = [0];
+    for (let i = 1; i < coords.length; i++) dist.push(dist[i - 1] + metres(coords[i - 1], coords[i]));
+    distances.set(coords, dist);
+  }
+  return dist;
+}
+
 /** The point a fraction of the way along a line of coordinates, and which way it runs there. */
 export function alongTrack(coords: LonLat[], fraction: number): { at: LonLat; bearing: number } {
-  const dist = [0];
-  for (let i = 1; i < coords.length; i++) dist.push(dist[i - 1] + metres(coords[i - 1], coords[i]));
+  const dist = distancesAlong(coords);
   const length = dist[dist.length - 1];
   const path: TrainPath = { coords, dist, keys: [[0, 0], [1, length]] };
   const point = (d: number) => positionAt(path, length ? Math.min(1, Math.max(0, d / length)) : 0)!.at;
