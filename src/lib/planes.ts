@@ -14,9 +14,10 @@ export type Plane = {
   headingDeg: number | null;
   registration: string | null; // tail number, e.g. G-EUPT
   aircraftType: string | null; // ICAO type code, e.g. A320
-  category: string | null; // ADS-B emitter category, e.g. A7 for rotorcraft
   vertRateMs: number | null; // climb (+) or descent (-), metres per second
   posAgeSec: number | null; // how old the position was when adsb.lol answered
+  category: string | null; // ADS-B emitter category; A7 is a rotorcraft
+  squawk: string | null; // transponder code
 };
 
 export type PlanesSnapshot = {
@@ -98,9 +99,10 @@ export function normalise(raw: unknown): Plane | null {
     headingDeg: num(a.track),
     registration: str(a.r),
     aircraftType: str(a.t),
-    category: str(a.category),
     vertRateMs: vr === null ? null : Math.round(vr * 0.00508 * 10) / 10, // ft/min to m/s
     posAgeSec: num(a.seen_pos),
+    category: str(a.category),
+    squawk: str(a.squawk),
   };
 }
 

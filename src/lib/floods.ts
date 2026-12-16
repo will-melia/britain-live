@@ -11,6 +11,7 @@ import {
   parseAreas,
   parseFloods,
   parseStations,
+  withTrend,
 } from "./floodsParse";
 
 export type RiversSnapshot = { fetchedAt: string; floods: Flood[]; levels: RiverLevel[] };
@@ -71,10 +72,12 @@ async function getItems(query: string): Promise<Record<string, unknown>[]> {
 }
 
 async function fetchUpstream(state: State) {
-  if (!state.reference || Date.now() - state.reference.fetchedAt >= ENV_AGENCY.referenceTtlMs) {
+  // A cache saved before typical ranges were kept is refetched at once.
+  const outdated = state.reference?.stations[0]?.typicalLow === undefined;
+  if (!state.reference || outdated || Date.now() - state.reference.fetchedAt >= ENV_AGENCY.referenceTtlMs) {
     const [areas, stations] = await Promise.all([
       getItems("/id/floodAreas?_limit=10000"),
-      getItems("/id/stations?parameter=level&_limit=10000"),
+      getItems("/id/stations?parameter=level&_view=full&_limit=10000"), // full view carries typical ranges
     ]);
     state.reference = { fetchedAt: Date.now(), areas: parseAreas(areas), stations: parseStations(stations) };
   }
@@ -85,7 +88,10 @@ async function fetchUpstream(state: State) {
   state.snapshot = {
     fetchedAt: new Date().toISOString(),
     floods: parseFloods(floods, state.reference.areas),
-    levels: joinLevels(state.reference.stations, readings, Date.now(), ENV_AGENCY.maxReadingAgeMs),
+    levels: withTrend(
+      state.snapshot?.levels ?? [],
+      joinLevels(state.reference.stations, readings, Date.now(), ENV_AGENCY.maxReadingAgeMs),
+    ),
   };
   state.lastError = null;
 }

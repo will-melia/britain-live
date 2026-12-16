@@ -11,19 +11,32 @@ export type Flood = {
   message: string;
   raisedAt: string; // as published
   tidal: boolean;
+  changedAt: string; // when the severity last changed, as published
+  county: string;
+  team: string; // the Environment Agency area team
   lat: number;
   lon: number;
 };
 
 export type AreaPoints = Record<string, [number, number]>; // area code -> [lat, lon]
 
-export type Station = { measure: string; name: string; river: string; town: string; unit: string; lat: number; lon: number };
+// The station's usual water levels, in the same unit as its readings. Null when not published.
+type Scale = { typicalLow: number | null; typicalHigh: number | null; recordHigh: number | null };
 
-export type RiverLevel = { name: string; river: string; town: string; unit: string; value: number; at: string; lat: number; lon: number };
+export type Station = Scale & { measure: string; name: string; river: string; town: string; unit: string; lat: number; lon: number };
+
+export type Reading = { value: number; at: string };
+
+export type RiverLevel = Omit<Station, "measure"> &
+  Reading & {
+    id: string;
+    previous: Reading | null; // the reading before this one, once we have seen two
+  };
 
 type Raw = Record<string, unknown>;
 
 const text = (v: unknown) => (typeof v === "string" ? v : "");
+const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
 export function parseAreas(items: Raw[]): AreaPoints {
   const out: AreaPoints = {};
@@ -54,6 +67,9 @@ export function parseFloods(items: Raw[], areas: AreaPoints): Flood[] {
       message: text(f.message).trim(),
       raisedAt: text(f.timeRaised),
       tidal: f.isTidal === true,
+      changedAt: text(f.timeSeverityChanged),
+      county: text(floodArea.county),
+      team: text(f.eaAreaName),
       lat: point[0],
       lon: point[1],
     });
@@ -69,7 +85,12 @@ export function parseStations(items: Raw[]): Station[] {
     const measures = Array.isArray(s.measures) ? (s.measures as Raw[]) : [];
     const stage = measures.find((m) => m.parameter === "level" && m.qualifier === "Stage");
     if (!stage || typeof stage["@id"] !== "string") continue;
+    const scale = (s.stageScale ?? {}) as Raw;
+    const record = (scale.maxOnRecord ?? {}) as Raw;
     out.push({
+      typicalLow: num(scale.typicalRangeLow),
+      typicalHigh: num(scale.typicalRangeHigh),
+      recordHigh: num(record.value),
       measure: stage["@id"],
       name: text(s.label),
       river: s.riverName,
@@ -84,7 +105,7 @@ export function parseStations(items: Raw[]): Station[] {
 
 // Joins the latest readings to stations. Readings older than maxAgeMs are dropped, not shown as current.
 export function joinLevels(stations: Station[], readings: Raw[], now: number, maxAgeMs: number): RiverLevel[] {
-  const latest = new Map<string, { value: number; at: string }>();
+  const latest = new Map<string, Reading>();
   for (const r of readings) {
     if (typeof r.measure !== "string" || typeof r.value !== "number" || typeof r.dateTime !== "string") continue;
     latest.set(r.measure, { value: r.value, at: r.dateTime });
@@ -93,7 +114,17 @@ export function joinLevels(stations: Station[], readings: Raw[], now: number, ma
   for (const { measure, ...s } of stations) {
     const r = latest.get(measure);
     if (!r || now - Date.parse(r.at) > maxAgeMs) continue;
-    out.push({ ...s, value: r.value, at: r.at });
+    out.push({ ...s, id: measure, value: r.value, at: r.at, previous: null });
   }
   return out;
+}
+
+// The feed only gives the latest reading, so the one before comes from our own last snapshot.
+export function withTrend(before: RiverLevel[], latest: RiverLevel[]): RiverLevel[] {
+  const known = new Map(before.map((l) => [l.id, l]));
+  return latest.map((l) => {
+    const k = known.get(l.id);
+    if (!k) return l;
+    return { ...l, previous: k.at === l.at ? (k.previous ?? null) : { value: k.value, at: k.at } };
+  });
 }

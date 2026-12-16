@@ -3,6 +3,7 @@
 import * as maplibregl from "maplibre-gl";
 import { useEffect, useRef, useState } from "react";
 import type { Ship } from "@/lib/shipsParse";
+import { fitPopup } from "./infoCard";
 import { KINDS, shipCard } from "./shipCard";
 
 type ShipsResponse = { ageSec: number; stale: boolean; ships?: Ship[]; error?: string | null };
@@ -99,10 +100,11 @@ export default function ShipsLayer({ map, visible }: { map: maplibregl.Map; visi
       const full = ships.find((s) => s.mmsi === ship.mmsi);
       if (!full) return;
       popupRef.current?.remove();
-      popupRef.current = new maplibregl.Popup({ className: "ship-popup", maxWidth: "none", offset: 14 })
+      popupRef.current = new maplibregl.Popup({ className: "card-popup", maxWidth: "none", offset: 14 })
         .setLngLat([full.lon, full.lat])
         .setDOMContent(shipCard(full, Date.now()))
         .addTo(map);
+      fitPopup(map, popupRef.current);
     };
     const onEnter = () => (map.getCanvas().style.cursor = "pointer");
     const onLeave = () => (map.getCanvas().style.cursor = "");

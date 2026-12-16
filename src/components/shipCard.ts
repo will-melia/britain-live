@@ -1,4 +1,6 @@
 import type { Ship, ShipKind } from "@/lib/shipsParse";
+import { compassStat, country, field, infoCard, stat } from "./infoCard";
+import { waves } from "./cardArt";
 
 export const KINDS: Record<ShipKind, { label: string; colour: string }> = {
   cargo: { label: "Cargo ship", colour: "#f59e0b" },
@@ -20,54 +22,9 @@ const SHAPES: Record<ShipKind, string> = {
   other: `<path d="M24 30h116l-14 16H38z"/><path d="M48 30V18h38l8 12M62 18V8h4v10"/>`,
 };
 
-const waves = (y: number) => `M-40 ${y}q10-5 20 0${" t20 0".repeat(13)}V60H-40z`;
-
 const scene = (kind: ShipKind) =>
   `<svg viewBox="0 0 160 56" aria-hidden="true">` +
-  `<g class="ship-art">${SHAPES[kind]}</g>` +
-  `<path class="ship-wave ship-wave-back" d="${waves(43)}"/><path class="ship-wave" d="${waves(47)}"/></svg>`;
-
-const compass = (course: number | null) =>
-  `<svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="17" class="ship-dial"/>` +
-  `<path d="M20 3v4M20 33v4M3 20h4M33 20h4" class="ship-ticks"/>` +
-  (course === null
-    ? `<circle cx="20" cy="20" r="2.5" class="ship-needle"/>`
-    : `<path d="M20 7l6 20-6-4-6 4z" class="ship-needle" transform="rotate(${Math.round(course)} 20 20)"/>`) +
-  `</svg>`;
-
-const POINTS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
-
-function country(code: string) {
-  if (!code) return null;
-  return {
-    emoji: String.fromCodePoint(...[...code].map((c) => 0x1f1e6 + c.charCodeAt(0) - 65)),
-    name: new Intl.DisplayNames(["en-GB"], { type: "region" }).of(code) ?? code,
-  };
-}
-
-// Names, destinations and callsigns come from upstream, so they only ever go in as textContent.
-function el(tag: string, className: string, text = "") {
-  const node = document.createElement(tag);
-  node.className = className;
-  node.textContent = text;
-  return node;
-}
-
-function box(className: string, ...children: Node[]) {
-  const node = el("div", className);
-  node.append(...children);
-  return node;
-}
-
-function art(className: string, markup: string) {
-  const node = el("div", className);
-  node.innerHTML = markup;
-  return node;
-}
-
-function field(label: string, value: string) {
-  return box("ship-field", el("span", "ship-label", label), el("span", value ? "ship-value" : "ship-value ship-missing", value || "Not sent"));
-}
+  `<g class="card-art">${SHAPES[kind]}</g>${waves(43, 47)}</svg>`;
 
 export function shipCard(ship: Ship, now: number): HTMLElement {
   const { label, colour } = KINDS[ship.kind];
@@ -75,52 +32,25 @@ export function shipCard(ship: Ship, now: number): HTMLElement {
   const moving = (ship.knots ?? 0) > 0.5;
   const mins = Math.max(0, Math.round((now - Date.parse(ship.seenAt)) / 60_000));
 
-  const card = el("article", "ship-card");
-  card.style.setProperty("--ship", colour);
-
-  const title = box("ship-title", el("h3", "", ship.name || "Unnamed vessel"), el("p", "", flag ? `${label} · ${flag.name}` : label));
-  const header = box("ship-head", ...(flag ? [el("span", "ship-flag", flag.emoji)] : []), title);
-
-  const status = el("span", moving ? "ship-pill ship-pill-moving" : "ship-pill", ship.status || (moving ? "Moving" : "Not moving"));
-
-  const speed = box(
-    "ship-stat",
-    el("span", "ship-big", ship.knots === null ? "–" : ship.knots.toFixed(1)),
-    el("span", "ship-label", "knots"),
-  );
-  const heading = box(
-    "ship-stat",
-    art("ship-compass", compass(ship.course)),
-    el("span", "ship-label", ship.course === null ? "no course" : `${POINTS[Math.round(ship.course / 45) % 8]} ${Math.round(ship.course)}°`),
-  );
-  const size = box(
-    "ship-stat",
-    el("span", "ship-big", ship.lengthM === null ? "–" : String(ship.lengthM)),
-    el("span", "ship-label", ship.widthM === null ? "metres long" : `× ${ship.widthM} metres`),
-  );
-
-  const voyage = box(
-    "ship-voyage",
-    field("Destination", ship.destination),
-    el("span", "ship-arrow", "→"),
-    field("Arrival (UTC)", ship.eta),
-  );
-
-  const details = box(
-    "ship-grid",
-    field("Draught", ship.draughtM === null ? "" : `${ship.draughtM} m`),
-    field("Callsign", ship.callsign),
-    field("IMO", ship.imo === null ? "" : String(ship.imo)),
-    field("MMSI", String(ship.mmsi)),
-  );
-
-  card.append(
-    header,
-    box("ship-scene", art("", scene(ship.kind)), status),
-    box("ship-stats", speed, heading, size),
-    voyage,
-    details,
-    el("p", "ship-foot", `Heard ${mins < 1 ? "just now" : `${mins} min ago`} via ${ship.source}. Name and voyage details are typed in by the crew.`),
-  );
-  return card;
+  return infoCard({
+    colour,
+    emoji: flag?.emoji,
+    title: ship.name || "Unnamed vessel",
+    subtitle: flag ? `${label} · ${flag.name}` : label,
+    scene: scene(ship.kind),
+    pill: { text: ship.status || (moving ? "Moving" : "Not moving"), live: moving },
+    stats: [
+      stat(ship.knots === null ? "–" : ship.knots.toFixed(1), "knots"),
+      compassStat(ship.course),
+      stat(ship.lengthM === null ? "–" : String(ship.lengthM), ship.widthM === null ? "metres long" : `× ${ship.widthM} metres`),
+    ],
+    route: [field("Destination", ship.destination), field("Arrival (UTC)", ship.eta)],
+    details: [
+      field("Draught", ship.draughtM === null ? "" : `${ship.draughtM} m`),
+      field("Callsign", ship.callsign),
+      field("IMO", ship.imo === null ? "" : String(ship.imo)),
+      field("MMSI", String(ship.mmsi)),
+    ],
+    foot: `Heard ${mins < 1 ? "just now" : `${mins} min ago`} via ${ship.source}. Name and voyage details are typed in by the crew.`,
+  });
 }

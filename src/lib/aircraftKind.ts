@@ -1,5 +1,7 @@
 // Which 3D model an aircraft gets, from the feed's ICAO type code (`t`) and ADS-B emitter category.
 
+import { isHelicopter } from "./aircraft.ts";
+
 export type AircraftKind =
   | "narrow"
   | "wide"
@@ -27,8 +29,6 @@ const TYPES: Partial<Record<AircraftKind, string>> = {
   light: `AA5 BE20 BE36 BE58 BE9L B350 BN2P C150 C152 C162 C172 C177 C182 C206 C208 C210 C337 C42 DA40 DA42 DA62
     DHC1 DR40 DV20 EV97 G115 HR20 M20P M20T P28A P28B P28R P28T P28U P46T P68 PA18 PA22 PA24 PA32 PA34 PA38 PA46
     PC12 PC9 PC21 RV4 RV6 RV7 RV8 RV9 S22T SIRA SR20 SR22 TBM7 TBM8 TBM9 TEX2`,
-  heli: `A109 A119 A139 A149 A169 A189 AS32 AS3B AS50 AS55 AS65 B06 B407 B412 B429 BK17 CABR EC20 EC30 EC35 EC45
-    EC55 EC75 EH10 EXPL G2CA H160 H269 H47 H60 H64 LYNX MM16 R22 R44 R66 S61 S70 S76 S92 UH1`,
   fast: `A10 ALPH EUFI F15 F16 F18 F18S F22 F35 HAWK L159 M2000 RFAL T38 TOR`,
   glider: `GLID`,
   balloon: `BALL SHIP`,
@@ -58,5 +58,7 @@ const BY_CATEGORY: Record<string, AircraftKind> = {
 export function aircraftKind(type: string | null | undefined, category: string | null | undefined): AircraftKind | null {
   if (type === "TWR" || category === "C3" || category === "C4" || category === "C5") return null;
   if (category === "C1" || category === "C2" || type === "SERV" || type === "GND") return "vehicle";
+  // The same test the detail card and the status line use, so they always agree with the map.
+  if (isHelicopter(category, type ?? null)) return "heli";
   return BY_TYPE.get(type ?? "") ?? BY_CATEGORY[category ?? ""] ?? "narrow";
 }
