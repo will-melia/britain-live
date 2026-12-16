@@ -42,7 +42,7 @@ export function nationalTrainCard(
     ],
     details: [field("Headcode", train.headcode), field("Last report", train.event === "arrived" ? "Arrived" : "Departed")],
     foot:
-      `${train.leg?.state === "moving" ? "Position on the track is estimated" : "The arrow is at the station"}. Reported ` +
+      `${train.leg?.state === "moving" ? "Position on the track is estimated" : "The train is drawn at the station"}. Reported ` +
       `${age < 90 ? `${age} s` : `${Math.round(age / 60)} min`} ago. Contains public sector information licensed ` +
       `under the Open Government Licence v3.0 (Network Rail; NaPTAN, Department for Transport).`,
   });

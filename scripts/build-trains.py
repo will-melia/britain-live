@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Joins Kenney Train Kit (CC0) carriages into whole four-car trains.
+# Joins Kenney Train Kit (CC0) carriages into whole four-car trains, and two cars into a tram.
 # Usage: build-trains.py <folder with the kit GLBs and colormap.png> <output folder>
 import struct,json,copy,sys,math
 src,out=sys.argv[1],sys.argv[2]
@@ -13,16 +13,18 @@ def zrange(j):
     body=j['accessors'][j['meshes'][j['nodes'][0]['mesh']]['primitives'][0]['attributes']['POSITION']]
     return body['min'][2],body['max'][2]
 GAP=0.1
-for kind in ['bullet','city','square','double']:
-    cars=[('a',False),('b',False),('c',False),('a',True)]  # front to back, nose towards +Z
-    loaded=[load(f'{src}/train-electric-{kind}-{c}.glb') for c,_ in cars]
+FOUR=[('a',False),('b',False),('c',False),('a',True)]  # front to back, nose towards +Z
+KINDS={k:[(f'train-electric-{k}-{c}',flip) for c,flip in FOUR] for k in ['bullet','city','square']}
+KINDS['tram']=[('train-tram-modern',False),('train-tram-modern',True)]
+for kind,cars in KINDS.items():
+    loaded=[load(f'{src}/{name}.glb') for name,_ in cars]
     lengths=[zrange(j)[1]-zrange(j)[0] for j,_ in loaded]
-    total=sum(lengths)+GAP*3
+    total=sum(lengths)+GAP*(len(cars)-1)
     front=total/2
     g={'asset':{'version':'2.0','generator':'britain-live train joiner (Kenney Train Kit parts)'},'scene':0,'scenes':[{'nodes':[]}],
        'nodes':[],'meshes':[],'accessors':[],'bufferViews':[]}
     blob=bytearray()
-    for (letter,flip),(j,bin_),length in zip(cars,loaded,lengths):
+    for (_,flip),(j,bin_),length in zip(cars,loaded,lengths):
         lo,hi=zrange(j); centre=(lo+hi)/2
         V,A,M,N=len(g['bufferViews']),len(g['accessors']),len(g['meshes']),len(g['nodes'])
         base=len(blob); blob+=bin_; blob+=b'\0'*(-len(blob)%4)
