@@ -4,7 +4,7 @@ let lastClick: Event | null = null;
 let lastRank = 0;
 
 // When one click lands on several things, the highest rank wins, whichever handler runs first.
-export const CARD_RANK = { gauge: 1, ship: 2, plane: 3, flood: 4 };
+export const CARD_RANK = { gauge: 1, ship: 2, train: 2.5, plane: 3, flood: 4 };
 
 // Call before opening a card. Closes the card already open; false means this click already opened a higher one.
 export function claimCard(close: () => void, rank = 0, click?: Event): boolean {

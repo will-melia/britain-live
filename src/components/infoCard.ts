@@ -65,7 +65,8 @@ type Card = {
   scene: string; // static SVG markup
   pill: { text: string; live: boolean }; // live: green blinking dot
   stats: Node[]; // three tiles
-  route: [Node, Node]; // two fields with an arrow between
+  route?: [Node, Node]; // two fields with an arrow between
+  stops?: Node[]; // fields listed down a line, instead of route
   details: Node[];
   note?: { label: string; text: string };
   foot: string;
@@ -79,7 +80,8 @@ export function infoCard(c: Card): HTMLElement {
     box("card-head", ...(c.emoji ? [el("span", "card-flag", c.emoji)] : []), title),
     box("card-scene", art("", c.scene), el("span", c.pill.live ? "card-pill card-pill-moving" : "card-pill", c.pill.text)),
     box("card-stats", ...c.stats),
-    box("card-voyage", c.route[0], el("span", "card-arrow", "→"), c.route[1]),
+    ...(c.route ? [box("card-voyage", c.route[0], el("span", "card-arrow", "→"), c.route[1])] : []),
+    ...(c.stops ? [box("card-stops", ...c.stops)] : []),
     box("card-grid", ...c.details),
     ...(c.note ? [box("card-note", el("span", "card-label", c.note.label), el("p", "", c.note.text))] : []),
     el("p", "card-foot", c.foot),

@@ -5,7 +5,7 @@ const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
   // h5wasm loads its WebAssembly from disk at runtime; keep it out of the server bundle.
-  serverExternalPackages: ["h5wasm"],
+  serverExternalPackages: ["h5wasm", "kafkajs"],
   turbopack: {
     rules: {
       "*.css": {

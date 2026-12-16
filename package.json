@@ -13,6 +13,7 @@
   "dependencies": {
     "@types/three": "^0.187.0",
     "h5wasm": "^0.11.1",
+    "kafkajs": "^2.2.4",
     "maplibre-gl": "^6.22.0",
     "next": "16.5.1",
     "react": "19.3.1",
