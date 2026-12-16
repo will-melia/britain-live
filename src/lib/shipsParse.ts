@@ -2,10 +2,14 @@
 
 export type ShipKind = "cargo" | "tanker" | "passenger" | "fishing" | "leisure" | "other";
 
+// Which 3D boat to draw. Finer than the kind: rescue and military ships get their own.
+export type ShipModel = Exclude<ShipKind, "other"> | "tug" | "lifeboat" | "military";
+
 export type Ship = {
   mmsi: number;
   name: string;
   kind: ShipKind;
+  model: ShipModel;
   lat: number;
   lon: number;
   knots: number | null;
@@ -41,6 +45,14 @@ export function shipKind(type: unknown): ShipKind {
   if (t === 30) return "fishing";
   if (t === 36 || t === 37) return "leisure"; // sailing, pleasure craft
   return "other";
+}
+
+export function shipModel(type: unknown): ShipModel {
+  if (num(type) === 51) return "lifeboat"; // search and rescue
+  if (num(type) === 35) return "military";
+  const kind = shipKind(type);
+  // Tugs are the largest named group among the rest, so they stand in for all of them.
+  return kind === "other" ? "tug" : kind;
 }
 
 // AIS navigational status codes. 9, 10, 13, 14 and 15 are reserved or "not defined".
@@ -94,6 +106,7 @@ export function toShips(features: unknown[], now: number, maxAgeMs: number): Shi
       mmsi,
       name: text(p.name),
       kind: shipKind(p.type),
+      model: shipModel(p.type),
       lat,
       lon,
       knots: sog !== null && sog < 102.3 ? sog : null, // 102.3 means not available

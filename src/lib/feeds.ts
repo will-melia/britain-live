@@ -4,10 +4,11 @@ export const ADSB = {
   baseUrl: "https://api.adsb.lol",
   // Header name from the adsb.lol OpenAPI spec (checked 2026-12-15).
   keyHeader: "x-api-key",
-  // adsb.lol has no bounding box, only circles of up to 250nm. Two circles cover the UK;
-  // for now we poll the south one only (Scilly to the Humber). North is centre 57.6, -4.0.
+  // adsb.lol has no bounding box, only circles of up to 250nm, and none holds the whole UK.
+  // One circle centred on the Irish Sea side of Cumbria covers most of it. It misses Shetland,
+  // Orkney, the far north and north-west of Scotland, Scilly and the tip of Cornwall.
   circles: {
-    south: { lat: 52.6, lon: -2.8, radiusNm: 250 },
+    uk: { lat: 54.0, lon: -3.0, radiusNm: 250 },
   },
   // Anonymous key: 500 requests/day. One circle every 360s would be 240/day, so the
   // cache TTL is the real limiter. Raise the quota and lower this when a bigger key arrives.
