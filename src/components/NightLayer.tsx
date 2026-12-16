@@ -3,6 +3,7 @@
 import type { ExpressionSpecification, Map as MapLibreMap } from "maplibre-gl";
 import { useEffect, useRef } from "react";
 import places from "@/data/places.json";
+import { ROOFS, setFacadeDarkness } from "./buildingTextures";
 
 // Night look for the map, driven by `dark` (0 = day, 1 = full night).
 // Draws a dark wash over the land, then lights: a glow for every place in places.json,
@@ -16,7 +17,9 @@ const CITY_CORE = "night-city-core";
 const URBAN = "night-urban-glow";
 const ROAD_MAJOR = "night-road-major";
 const ROAD_MINOR = "night-road-minor";
+// Plain-coloured building layers. Wall images are redrawn separately by setFacadeDarkness.
 const BUILDING = "building-3d";
+const TINTED = [BUILDING, ROOFS];
 
 const SKY_DAY = { sky: "#8cbfe8", horizon: "#e4eef6", fog: "#dfe7ee" };
 const SKY_NIGHT = { sky: "#030814", horizon: "#16223f", fog: "#0a1124" };
@@ -54,7 +57,7 @@ function radius(scale: number): ExpressionSpecification {
 
 export default function NightLayer({ map, dark }: { map: MapLibreMap; dark: number }) {
   const ready = useRef(false);
-  const baseBuilding = useRef<ExpressionSpecification | null>(null);
+  const baseColours = useRef(new Map<string, ExpressionSpecification>());
   const darkRef = useRef(dark);
 
   const apply = useRef((d: number) => {
@@ -77,14 +80,16 @@ export default function NightLayer({ map, dark }: { map: MapLibreMap; dark: numb
       "fog-ground-blend": 0.4,
     });
     // Buildings: scale each channel down, keeping a cool tint. Their own colours stay the base.
-    if (baseBuilding.current && map.getLayer(BUILDING)) {
-      const k = 1 - 0.88 * d;
-      const c: ExpressionSpecification = ["var", "c"];
-      map.setPaintProperty(BUILDING, "fill-extrusion-color", [
-        "let", "c", ["to-rgba", baseBuilding.current],
+    const k = 1 - 0.88 * d;
+    const c: ExpressionSpecification = ["var", "c"];
+    for (const [id, colour] of baseColours.current) {
+      if (!map.getLayer(id)) continue;
+      map.setPaintProperty(id, "fill-extrusion-color", [
+        "let", "c", ["to-rgba", colour],
         ["rgb", ["*", ["at", 0, c], k * 0.85], ["*", ["at", 1, c], k * 0.92], ["*", ["at", 2, c], Math.min(1, k * 1.15)]],
       ] as ExpressionSpecification);
     }
+    setFacadeDarkness(map, d);
   });
 
   useEffect(() => {
@@ -92,8 +97,10 @@ export default function NightLayer({ map, dark }: { map: MapLibreMap; dark: numb
     const init = () => {
       if (cancelled || ready.current) return;
       const before = map.getStyle().layers?.find((l) => l.type === "symbol")?.id;
-      const bp = map.getPaintProperty(BUILDING, "fill-extrusion-color");
-      if (bp) baseBuilding.current = bp as ExpressionSpecification;
+      for (const id of TINTED) {
+        const paint = map.getLayer(id) && map.getPaintProperty(id, "fill-extrusion-color");
+        if (paint) baseColours.current.set(id, paint as ExpressionSpecification);
+      }
 
       map.addSource("night-places", { type: "geojson", data: placeGeoJson() });
       map.addSource("night-world", {

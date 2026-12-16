@@ -6,7 +6,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import MapControls from "./MapControls";
 import MapSearch from "./MapSearch";
 import NightLayer from "./NightLayer";
+import { addBuildingTextures } from "./buildingTextures";
 import { addOcean } from "./oceanLayer";
+import { applyStreetStyle } from "./streetStyle";
 import TimeOfDay, { type TimeMode } from "./TimeOfDay";
 import PlanesLayer from "./PlanesLayer";
 import RiversLayer from "./RiversLayer";
@@ -20,6 +22,7 @@ import {
   TERRAIN_ATTRIBUTION,
   TERRAIN_EXAGGERATION,
   TERRAIN_TILEJSON_URL,
+  VERTICAL_SCALE,
   pitchForZoom,
 } from "@/lib/config";
 
@@ -278,11 +281,12 @@ export default function UkMap() {
       if (map.getLayer("building-3d")) {
         map.setPaintProperty("building-3d", "fill-extrusion-color", BUILDING_COLOUR);
         map.setPaintProperty("building-3d", "fill-extrusion-opacity", 0.92);
-        // 2x height for buildings (terrain exaggeration is 1.5 above).
-        map.setPaintProperty("building-3d", "fill-extrusion-height", ["*", 2, ["coalesce", ["get", "render_height"], 0]]);
-        map.setPaintProperty("building-3d", "fill-extrusion-base", ["*", 2, ["coalesce", ["get", "render_min_height"], 0]]);
+        map.setPaintProperty("building-3d", "fill-extrusion-height", ["*", VERTICAL_SCALE, ["coalesce", ["get", "render_height"], 0]]);
+        map.setPaintProperty("building-3d", "fill-extrusion-base", ["*", VERTICAL_SCALE, ["coalesce", ["get", "render_min_height"], 0]]);
         map.setPaintProperty("building-3d", "fill-extrusion-vertical-gradient", true);
+        addBuildingTextures(map);
       }
+      applyStreetStyle(map);
     });
 
     setMap(map);

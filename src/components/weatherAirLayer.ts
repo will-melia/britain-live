@@ -1,6 +1,6 @@
 import * as maplibregl from "maplibre-gl";
 import * as THREE from "three";
-import { TERRAIN_EXAGGERATION } from "@/lib/config";
+import { VERTICAL_SCALE } from "@/lib/config";
 
 // Rain radar, fog and cloud drawn in the air, as a three.js layer inside the map.
 //
@@ -8,8 +8,8 @@ import { TERRAIN_EXAGGERATION } from "@/lib/config";
 // - Fog: slices stacked in the first few hundred metres, following the terrain.
 // - Cloud: the model's real 3D cloud volume, one slice per model height level, plus a high-cloud sheet.
 //
-// Heights are metres above the model's ground and are scaled by the terrain exaggeration, like the
-// planes, so a slice over a mountain stays above it.
+// Heights are metres above the model's ground, stretched like the buildings and planes (VERTICAL_SCALE).
+// The ground itself keeps the terrain exaggeration, so a slice over a mountain stays above it.
 
 export const WEATHER_AIR_LAYER = "weather-air";
 
@@ -53,7 +53,7 @@ const mercLat = (y: number) => (Math.atan(Math.sinh(Math.PI * (1 - 2 * y))) * 18
 const VERTEX = /* glsl */ `
   attribute float elev;    // ground height at this vertex, metres (exaggerated)
   attribute float mscale;  // Mercator units per metre here
-  uniform float offsetM;   // slice height above the ground, metres (exaggerated)
+  uniform float offsetM;   // slice height above the ground, metres (stretched)
   uniform float follow;    // 1 follows the terrain, 0 is level
   varying vec2 vUv;
   void main() {
@@ -282,7 +282,7 @@ export function createWeatherAirLayer(): WeatherAirLayer {
     terrainKey = "";
     picBox = null;
 
-    const exag = TERRAIN_EXAGGERATION;
+    const exag = VERTICAL_SCALE; // same stretch as buildings and planes, so they line up
     const { radar, fog, cloud } = pictures;
     const modelPic = fog ?? cloud;
     if (modelPic) picBox = boxOf(modelPic.coordinates);
