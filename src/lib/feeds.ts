@@ -94,3 +94,20 @@ export const TFL = {
   retryAfterFailMs: 2 * 60_000,
   timeoutMs: 20_000,
 } as const;
+
+// Open Waters AIS (ships). Anonymous access is free for non-commercial use only (pages read
+// 2026-12-16): a paid plan is needed before ads or charging. Rules: context/data-feeds.md.
+export const OPEN_WATERS = {
+  baseUrl: "https://ais.openwaters.io",
+  // [minLat, minLon, maxLat, maxLon]. Anonymous area queries are capped at 100 square degrees,
+  // so the UK is two boxes.
+  boxes: [
+    [49.8, -8.7, 55, 2],
+    [55, -8.7, 60.9, 2],
+  ],
+  // Two calls a minute at most; the anonymous limit is 20 area queries a minute.
+  cacheTtlMs: 60_000,
+  retryAfterFailMs: 2 * 60_000,
+  maxPositionAgeMs: 30 * 60_000,
+  timeoutMs: 40_000,
+} as const;
