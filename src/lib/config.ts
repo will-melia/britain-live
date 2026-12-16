@@ -16,9 +16,10 @@ export const TERRAIN_TILEJSON_URL = "https://tiles.mapterhorn.com/tilejson.json"
 // "© Mapterhorn" is added automatically from the tilejson; this adds the UK LiDAR sources.
 export const TERRAIN_ATTRIBUTION = "UK terrain: Environment Agency, Scottish Government, Welsh Government (OGL)";
 
-// Terrain is drawn this many times taller than real. Plane altitudes use the same factor so a
-// plane over a mountain stays above it.
+// Terrain is drawn this many times taller than real.
 export const TERRAIN_EXAGGERATION = 1.5;
+// Buildings, planes and clouds are drawn this many times taller than real, above that ground.
+export const VERTICAL_SCALE = 1.2;
 
 // Users can tilt up to this far by hand.
 export const MAP_MAX_PITCH = 75;

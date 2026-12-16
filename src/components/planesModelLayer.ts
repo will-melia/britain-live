@@ -1,7 +1,7 @@
 import * as maplibregl from "maplibre-gl";
 import * as THREE from "three";
 import type { AircraftKind } from "@/lib/aircraftKind";
-import { TERRAIN_EXAGGERATION } from "@/lib/config";
+import { drawnHeightM } from "@/lib/drawnHeight";
 import { MODELS, MODEL_LENGTH_UNITS, loadModels } from "./aircraftModels";
 
 export const PLANES_MODEL_LAYER = "planes-3d";
@@ -39,7 +39,7 @@ export type PlanesModelLayer = maplibregl.CustomLayerInterface & {
 };
 
 // A three.js layer that draws one 3D model per aircraft, chosen by its kind, at its lat/lon, heading and real altitude.
-// Altitude is scaled by the terrain exaggeration so a plane over a mountain stays above it.
+// Height above the ground is stretched like the buildings (see drawnHeightM).
 export function createPlanesModelLayer(): PlanesModelLayer {
   let map: maplibregl.Map;
   let renderer: THREE.WebGLRenderer;
@@ -140,7 +140,7 @@ export function createPlanesModelLayer(): PlanesModelLayer {
         // Real altitude, but never so low that slopes and the coarse terrain mesh slice through the model
         // (this is also where ground and no-altitude planes sit).
         const floorM = p.elevationM + metresPerUnit * MODEL_LENGTH_UNITS * spec.floor;
-        const heightM = p.altM === null ? floorM : Math.max(p.altM * TERRAIN_EXAGGERATION, floorM);
+        const heightM = p.altM === null ? floorM : Math.max(drawnHeightM(p.altM, p.elevationM), floorM);
         const merc = maplibregl.MercatorCoordinate.fromLngLat([p.lon, p.lat], heightM);
         const s = metresPerUnit * merc.meterInMercatorCoordinateUnits();
         // Model axes in Mercator space (x east, y south, z up): wing, up, nose.
