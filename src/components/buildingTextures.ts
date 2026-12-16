@@ -1,4 +1,5 @@
 import type { ExpressionSpecification, Map as MapLibreMap } from "maplibre-gl";
+import { VERTICAL_SCALE } from "@/lib/config";
 
 // Textured buildings, drawn on the OpenFreeMap building tiles we already load, so they cover the whole
 // UK with no extra feed. The tiles carry only height and colour, so the look comes from those two.
@@ -18,7 +19,7 @@ const CELLS = 4; // windows across and floors up in one image
 const DISPLAY_PX = 48;
 const ID = "bt|";
 
-type Kind = "house" | "mid" | "block" | "glass";
+type Kind = "house" | "mid" | "block" | "glass" | "plain";
 
 const height: ExpressionSpecification = ["coalesce", ["get", "render_height"], 5];
 // Neighbouring buildings of different heights get different materials.
@@ -28,8 +29,12 @@ const pick = (colours: string[]): ExpressionSpecification => [
   "match", variant, 0, colours[0], 1, colours[1], 2, colours[2], colours[3],
 ];
 
+const bottom: ExpressionSpecification = ["coalesce", ["get", "render_min_height"], 0];
+
 const kind: ExpressionSpecification = [
   "case",
+  // Small raised pieces (spires, roof features, walkways) get no windows.
+  ["all", [">", bottom, 0], ["<", ["-", height, bottom], 6]], "plain",
   ["==", ["get", "colour"], "#5a81a0"], "glass",
   ["<=", height, 12], "house",
   ["<=", height, 28], "mid",
@@ -80,6 +85,7 @@ const WINDOW: Record<Kind, [number, number, number, number]> = {
   mid: [8, 7, 16, 19],
   block: [2, 9, 28, 15],
   glass: [1, 1, 30, 29],
+  plain: [0, 0, 0, 0],
 };
 
 // Same answer every time for one image and window, so lights do not flicker between redraws.
@@ -112,7 +118,7 @@ function drawWall(id: string, dark: number): ImageData {
   const cell = SIZE / CELLS;
   const [wx, wy, ww, wh] = WINDOW[k];
   const windows: [number, number, number][] = [];
-  for (let row = 0; row < CELLS; row++) {
+  for (let row = 0; row < (k === "plain" ? 0 : CELLS); row++) {
     fill("#000", 0, row * cell + cell - 2, SIZE, 2, 0.22); // floor line
     for (let col = 0; col < CELLS; col++) {
       const x = col * cell + wx;
@@ -164,9 +170,9 @@ export function addBuildingTextures(map: MapLibreMap) {
   });
 
   const source = { type: "fill-extrusion" as const, source: "openmaptiles", "source-layer": "building" };
-  // Heights are doubled, as on the flat layer.
-  const top: ExpressionSpecification = ["*", 2, ["coalesce", ["get", "render_height"], 0]];
-  const base: ExpressionSpecification = ["*", 2, ["coalesce", ["get", "render_min_height"], 0]];
+  // Stretched the same as on the flat layer.
+  const top: ExpressionSpecification = ["*", VERTICAL_SCALE, ["coalesce", ["get", "render_height"], 0]];
+  const base: ExpressionSpecification = ["*", VERTICAL_SCALE, bottom];
 
   map.addLayer(
     {

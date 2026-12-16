@@ -8,6 +8,8 @@ type City = { name: string; lat: number; lon: number; tempC: number; code: numbe
 type WeatherResponse = { ageSec: number; stale: boolean; cities?: City[]; error?: string };
 
 const REFETCH_MS = 5 * 60_000; // re-reads the shared server cache; the server decides when Open-Meteo is called
+// City chips are for the wider view; from this zoom they would sit over the streets.
+const HIDE_FROM_ZOOM = 14;
 
 // A small icon + temperature chip floating above each city, drawn as HTML markers.
 export default function WeatherLayer({ map, visible }: { map: maplibregl.Map; visible: boolean }) {
@@ -17,8 +19,15 @@ export default function WeatherLayer({ map, visible }: { map: maplibregl.Map; vi
 
   useEffect(() => {
     visibleRef.current = visible;
-    for (const m of markers.current) m.getElement().style.display = visible ? "" : "none";
-  }, [visible]);
+    const apply = () => {
+      for (const m of markers.current) m.getElement().style.display = visible && map.getZoom() < HIDE_FROM_ZOOM ? "" : "none";
+    };
+    apply();
+    map.on("zoom", apply);
+    return () => {
+      map.off("zoom", apply);
+    };
+  }, [map, visible]);
 
   useEffect(() => {
     let cancelled = false;
@@ -44,7 +53,7 @@ export default function WeatherLayer({ map, visible }: { map: maplibregl.Map; vi
             el.title = `${c.name}: ${label}, ${c.tempC}°C`;
             el.setAttribute("role", "img");
             el.setAttribute("aria-label", `${c.name}: ${label}, ${c.tempC} degrees Celsius`);
-            el.style.display = visibleRef.current ? "" : "none";
+            el.style.display = visibleRef.current && map.getZoom() < HIDE_FROM_ZOOM ? "" : "none";
             const i = document.createElement("span");
             i.textContent = icon;
             const t = document.createElement("span");
