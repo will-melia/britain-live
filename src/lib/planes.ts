@@ -109,7 +109,7 @@ export function normalise(raw: unknown): Plane | null {
 async function fetchUpstream(state: State) {
   const key = process.env.ADSB_API_KEY;
   if (!key) throw new Error("ADSB_API_KEY is not set");
-  const c = ADSB.circles.south;
+  const c = ADSB.circles.uk;
   const res = await fetch(`${ADSB.baseUrl}/v2/point/${c.lat}/${c.lon}/${c.radiusNm}`, {
     headers: { [ADSB.keyHeader]: key },
     signal: AbortSignal.timeout(ADSB.timeoutMs),
@@ -126,7 +126,7 @@ async function fetchUpstream(state: State) {
   const planes = (body.ac ?? []).map(normalise).filter((p): p is Plane => p !== null);
   state.snapshot = {
     source: "adsb.lol",
-    circle: "south",
+    circle: "uk",
     fetchedAt: new Date().toISOString(),
     count: planes.length,
     planes,
