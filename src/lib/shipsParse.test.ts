@@ -19,7 +19,7 @@ const vessel = (over: Record<string, unknown> = {}) => ({
 test("reads a vessel", () => {
   assert.deepEqual(toShips([vessel()], NOW, MAX_AGE), [
     {
-      mmsi: 235999999, name: "EXAMPLE TRADER", kind: "cargo", lat: 49.9, lon: -5.1, knots: 8.7,
+      mmsi: 235999999, name: "EXAMPLE TRADER", kind: "cargo", model: "cargo", lat: 49.9, lon: -5.1, knots: 8.7,
       course: 261.3, destination: "EXAMPLE PORT", seenAt: "2026-12-16T10:39:35.000Z",
       flag: "GB", callsign: "TEST1", imo: 9999999, lengthM: 90, widthM: 13, draughtM: 5.4,
       status: "Under way", eta: "17 Dec, 20:00", source: "AISHub",

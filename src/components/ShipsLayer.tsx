@@ -4,6 +4,7 @@ import * as maplibregl from "maplibre-gl";
 import { useEffect, useRef, useState } from "react";
 import type { Ship } from "@/lib/shipsParse";
 import { KINDS, shipCard } from "./shipCard";
+import { SHIPS_MODEL_LAYER, SHIPS_MODEL_MIN_ZOOM, createShipsModelLayer, type ShipsModelLayer } from "./shipsModelLayer";
 
 type ShipsResponse = { ageSec: number; stale: boolean; ships?: Ship[]; error?: string | null };
 
@@ -50,11 +51,14 @@ export default function ShipsLayer({ map, visible }: { map: maplibregl.Map; visi
   const [status, setStatus] = useState("Ships: loading");
   const visibleRef = useRef(visible);
   const popupRef = useRef<maplibregl.Popup | null>(null);
+  const modelsRef = useRef<ShipsModelLayer | null>(null);
 
   useEffect(() => {
     visibleRef.current = visible;
     if (!visible) popupRef.current?.remove();
-    if (map.getLayer(SOURCE)) map.setLayoutProperty(SOURCE, "visibility", visible ? "visible" : "none");
+    for (const id of [SOURCE, SHIPS_MODEL_LAYER]) {
+      if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", visible ? "visible" : "none");
+    }
   }, [map, visible]);
 
   useEffect(() => {
@@ -65,6 +69,7 @@ export default function ShipsLayer({ map, visible }: { map: maplibregl.Map; visi
       const source = map.getSource<maplibregl.GeoJSONSource>(SOURCE);
       if (source) {
         source.setData(toGeoJson(ships));
+        modelsRef.current?.setShips(ships);
         return;
       }
       for (const [kind, { colour }] of Object.entries(KINDS)) {
@@ -78,6 +83,7 @@ export default function ShipsLayer({ map, visible }: { map: maplibregl.Map; visi
         id: SOURCE,
         type: "symbol",
         source: SOURCE,
+        maxzoom: SHIPS_MODEL_MIN_ZOOM, // the 3D boats take over from here
         layout: {
           visibility: visibleRef.current ? "visible" : "none",
           "icon-image": ["get", "icon"],
@@ -88,6 +94,11 @@ export default function ShipsLayer({ map, visible }: { map: maplibregl.Map; visi
           "icon-size": ["interpolate", ["linear"], ["zoom"], 5, 0.5, 10, 0.8, 15, 1.2],
         },
       });
+      const models = createShipsModelLayer();
+      modelsRef.current = models;
+      map.addLayer(models);
+      map.setLayoutProperty(SHIPS_MODEL_LAYER, "visibility", visibleRef.current ? "visible" : "none");
+      models.setShips(ships);
     };
     // The terrain source is added in the map's load handler, so it marks a map that is ready.
     const whenReady = () => (map.getSource("terrain") ? draw() : void map.once("load", draw));
@@ -96,7 +107,10 @@ export default function ShipsLayer({ map, visible }: { map: maplibregl.Map; visi
       const ship = e.features?.[0]?.properties as Ship | undefined;
       if (!ship) return;
       // Vector properties drop null values, so look the ship up again.
-      const full = ships.find((s) => s.mmsi === ship.mmsi);
+      openCard(ship.mmsi);
+    };
+    const openCard = (mmsi: number) => {
+      const full = ships.find((s) => s.mmsi === mmsi);
       if (!full) return;
       popupRef.current?.remove();
       popupRef.current = new maplibregl.Popup({ className: "ship-popup", maxWidth: "none", offset: 14 })
@@ -104,6 +118,23 @@ export default function ShipsLayer({ map, visible }: { map: maplibregl.Map; visi
         .setDOMContent(shipCard(full, Date.now()))
         .addTo(map);
     };
+    // The 3D boats are not map features, so they are picked from where they were drawn.
+    const pickModel = (e: maplibregl.MapMouseEvent) =>
+      visibleRef.current && map.getZoom() >= SHIPS_MODEL_MIN_ZOOM ? (modelsRef.current?.pick(e.point.x, e.point.y) ?? null) : null;
+    const onModelClick = (e: maplibregl.MapMouseEvent) => {
+      const mmsi = pickModel(e);
+      if (mmsi !== null) openCard(mmsi);
+    };
+    // Only take back a cursor this layer set, so plane hovering is left alone.
+    let overBoat = false;
+    const onModelMove = (e: maplibregl.MapMouseEvent) => {
+      const over = pickModel(e) !== null;
+      if (over) map.getCanvas().style.cursor = "pointer";
+      else if (overBoat) map.getCanvas().style.cursor = "";
+      overBoat = over;
+    };
+    map.on("click", onModelClick);
+    map.on("mousemove", onModelMove);
     const onEnter = () => (map.getCanvas().style.cursor = "pointer");
     const onLeave = () => (map.getCanvas().style.cursor = "");
     map.on("click", SOURCE, onClick);
@@ -139,6 +170,10 @@ export default function ShipsLayer({ map, visible }: { map: maplibregl.Map; visi
       map.off("click", SOURCE, onClick);
       map.off("mouseenter", SOURCE, onEnter);
       map.off("mouseleave", SOURCE, onLeave);
+      map.off("click", onModelClick);
+      map.off("mousemove", onModelMove);
+      if (modelsRef.current && map.getLayer(SHIPS_MODEL_LAYER)) map.removeLayer(SHIPS_MODEL_LAYER);
+      modelsRef.current = null;
     };
   }, [map]);
 
