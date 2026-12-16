@@ -2,7 +2,9 @@
 
 import type * as maplibregl from "maplibre-gl";
 import { useEffect, useRef, useState } from "react";
+import { aircraftKind, type AircraftKind } from "@/lib/aircraftKind";
 import { airlineFromCallsign } from "@/lib/airlines";
+import { MODELS } from "./aircraftModels";
 import { PLANES_MODEL_LAYER, createPlanesModelLayer, type PlanesModelLayer } from "./planesModelLayer";
 
 type Plane = {
@@ -15,6 +17,7 @@ type Plane = {
   headingDeg: number | null; // direction of travel, degrees clockwise from north
   registration: string | null;
   aircraftType: string | null;
+  category?: string | null; // ADS-B emitter category, e.g. A7 for rotorcraft
   vertRateMs: number | null;
   posAgeSec: number | null; // how old the position already was when the server fetched it
 };
@@ -59,7 +62,7 @@ function advance(p: Mover, elapsedSec: number) {
   };
 }
 
-// One 3D airliner per aircraft at its reported lat/lon, heading and altitude. Click one for its details.
+// One 3D model per aircraft (airliner, helicopter and so on) at its reported lat/lon, heading and altitude. Click one for its details.
 // Fetched once on load; no movement yet.
 export default function PlanesLayer({ map, visible }: { map: maplibregl.Map; visible: boolean }) {
   const [status, setStatus] = useState("Planes: loading");
@@ -69,7 +72,7 @@ export default function PlanesLayer({ map, visible }: { map: maplibregl.Map; vis
   const [planes, setPlanes] = useState<Plane[]>([]);
   const [ageSec, setAgeSec] = useState(0);
   // Last reported positions, and the performance.now() time they describe (receipt time minus their age).
-  const baseRef = useRef<{ t0: number; planes: (Plane & { headingDeg: number })[] }>({ t0: 0, planes: [] });
+  const baseRef = useRef<{ t0: number; planes: (Plane & { headingDeg: number; kind: AircraftKind })[] }>({ t0: 0, planes: [] });
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -92,17 +95,26 @@ export default function PlanesLayer({ map, visible }: { map: maplibregl.Map; vis
             setStatus(`Planes: no data (${d.error ?? "unknown"})`);
             return;
           }
-          // Aircraft with no reported track (mostly parked ones) are not drawn.
-          const shownPlanes = d.planes.flatMap((p) =>
-            typeof p.headingDeg === "number" ? [{ ...p, headingDeg: p.headingDeg }] : [],
-          );
+          // Aircraft with no reported track (mostly parked ones) are not drawn, nor are towers.
+          const shownPlanes = d.planes.flatMap((p) => {
+            const kind = aircraftKind(p.aircraftType, p.category);
+            return kind && typeof p.headingDeg === "number" ? [{ ...p, headingDeg: p.headingDeg, kind }] : [];
+          });
           // The positions were already this old when we received them: our server's cache age plus the feed's own.
           const t0 = performance.now() - d.ageSec * 1000;
           baseRef.current = { t0, planes: shownPlanes.map((p) => ({ ...p })) };
           const elapsed = (performance.now() - t0) / 1000;
           const now = shownPlanes.map((p) => {
             const pos = advance(p, elapsed + (p.posAgeSec ?? 0));
-            return { icao24: p.icao24, lat: pos.lat, lon: pos.lon, headingDeg: p.headingDeg, altM: pos.altM, pitchDeg: pitchDeg(p) };
+            return {
+              icao24: p.icao24,
+              kind: p.kind,
+              lat: pos.lat,
+              lon: pos.lon,
+              headingDeg: p.headingDeg,
+              altM: pos.altM,
+              pitchDeg: MODELS[p.kind].pitches ? pitchDeg(p) : 0,
+            };
           });
           setPlanes(shownPlanes);
           setAgeSec(d.ageSec);

@@ -1,26 +1,22 @@
 import * as maplibregl from "maplibre-gl";
 import * as THREE from "three";
-import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import type { AircraftKind } from "@/lib/aircraftKind";
 import { TERRAIN_EXAGGERATION } from "@/lib/config";
+import { MODELS, MODEL_LENGTH_UNITS, loadModels } from "./aircraftModels";
 
 export const PLANES_MODEL_LAYER = "planes-3d";
-const MODEL_URL = "/models/airliner.glb";
 
-// The model is Y-up, nose towards +Z, 88 units wing to wing and 95 units nose to tail.
-const MODEL_LENGTH_UNITS = 95;
-const REAL_LENGTH_M = 37; // a narrow-body airliner
-// Keep planes readable when zoomed out: never draw one shorter than this many screen pixels.
-const MIN_LENGTH_PX = 30;
 // Metres per pixel at zoom 0 on the equator for 512px tiles; divide by 2^zoom and multiply by cos(lat).
 const M_PER_PX_Z0 = 78271.517;
 // A click this close (in screen pixels) to a plane picks it.
 const PICK_RADIUS_PX = 18;
 
 // altM is metres above sea level as reported by the feed; null when it gave none (the plane then sits on the terrain).
-export type PlanePosition = { icao24: string; lat: number; lon: number; headingDeg: number; altM: number | null; pitchDeg: number };
+export type PlanePosition = { icao24: string; kind: AircraftKind; lat: number; lon: number; headingDeg: number; altM: number | null; pitchDeg: number };
 
 type Placed = {
   icao24: string;
+  kind: AircraftKind;
   lon: number;
   lat: number;
   altM: number | null;
@@ -42,14 +38,14 @@ export type PlanesModelLayer = maplibregl.CustomLayerInterface & {
   screenOf: (icao24: string) => { x: number; y: number } | null;
 };
 
-// A three.js layer that draws one 3D airliner per aircraft at its lat/lon, heading and real altitude.
+// A three.js layer that draws one 3D model per aircraft, chosen by its kind, at its lat/lon, heading and real altitude.
 // Altitude is scaled by the terrain exaggeration so a plane over a mountain stays above it.
 export function createPlanesModelLayer(): PlanesModelLayer {
   let map: maplibregl.Map;
   let renderer: THREE.WebGLRenderer;
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera();
-  let template: THREE.Object3D | null = null;
+  const templates = new Map<AircraftKind, THREE.Object3D>();
   let pending: PlanePosition[] | null = null;
   let placed: Placed[] = [];
   let removed = false;
@@ -73,14 +69,16 @@ export function createPlanesModelLayer(): PlanesModelLayer {
   }
 
   function rebuild() {
-    if (!template || !pending) return;
+    if (!pending) return;
     for (const p of placed) scene.remove(p.object);
-    placed = pending.map((p) => {
-      const object = template!.clone(true);
+    // Planes whose model is still loading appear when it arrives.
+    placed = pending.filter((p) => templates.has(p.kind)).map((p) => {
+      const object = templates.get(p.kind)!.clone(true);
       object.matrixAutoUpdate = false;
       scene.add(object);
       return {
         icao24: p.icao24,
+        kind: p.kind,
         lon: p.lon,
         lat: p.lat,
         altM: p.altM,
@@ -111,32 +109,9 @@ export function createPlanesModelLayer(): PlanesModelLayer {
       map = m;
       renderer = new THREE.WebGLRenderer({ canvas: m.getCanvas(), context: gl, antialias: true });
       renderer.autoClear = false;
-      new GLTFLoader().load(MODEL_URL, (gltf) => {
+      loadModels((kind, model) => {
         if (removed) return;
-        template = gltf.scene;
-        // glTF materials default to fully metallic, which looks black with no environment map. Make them matte.
-        template.traverse((o) => {
-          const mat = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
-          if (mat && "metalness" in mat) {
-            mat.metalness = 0;
-            mat.roughness = 0.8;
-            // The map's mirrored axes flip face winding, so the outside faces count as back faces.
-            // BackSide draws exactly those; DoubleSide would also draw the inside and z-fight.
-            mat.side = THREE.BackSide;
-            if ((mat.color.r + mat.color.g + mat.color.b) / 3 > 0.5) {
-              // The body's "white" is light grey; push it towards white and self-light it so it stays white
-              // whatever the sun angle or map tilt.
-              mat.color.lerp(new THREE.Color(0xffffff), 0.75);
-              mat.emissive = new THREE.Color(0xffffff);
-              mat.emissiveIntensity = 0.35;
-            } else {
-              // Windows, stripes and gear sit flush on the body: pull them forward so they don't z-fight with it.
-              mat.polygonOffset = true;
-              mat.polygonOffsetFactor = -2;
-              mat.polygonOffsetUnits = -4;
-            }
-          }
-        });
+        templates.set(kind, model);
         rebuild();
       });
       // Terrain tiles load after the planes do, so re-sample the ground height once the map settles.
@@ -158,12 +133,13 @@ export function createPlanesModelLayer(): PlanesModelLayer {
       const canvas = map.getCanvas();
       const mPerPx0 = M_PER_PX_Z0 / 2 ** map.getZoom();
       for (const p of placed) {
+        const spec = MODELS[p.kind];
         // Metres per model unit: true size, or bigger when that would be too small to see.
-        const minMetresPerUnit = (MIN_LENGTH_PX * mPerPx0 * Math.cos((p.lat * Math.PI) / 180)) / MODEL_LENGTH_UNITS;
-        const metresPerUnit = Math.max(REAL_LENGTH_M / MODEL_LENGTH_UNITS, minMetresPerUnit);
-        // Real altitude, but never lower than half a plane length above the terrain, so slopes and the
-        // coarse terrain mesh never slice through it (this is also where ground and no-altitude planes sit).
-        const floorM = p.elevationM + metresPerUnit * MODEL_LENGTH_UNITS * 0.5;
+        const minMetresPerUnit = (spec.minPx * mPerPx0 * Math.cos((p.lat * Math.PI) / 180)) / MODEL_LENGTH_UNITS;
+        const metresPerUnit = Math.max(spec.lengthM / MODEL_LENGTH_UNITS, minMetresPerUnit);
+        // Real altitude, but never so low that slopes and the coarse terrain mesh slice through the model
+        // (this is also where ground and no-altitude planes sit).
+        const floorM = p.elevationM + metresPerUnit * MODEL_LENGTH_UNITS * spec.floor;
         const heightM = p.altM === null ? floorM : Math.max(p.altM * TERRAIN_EXAGGERATION, floorM);
         const merc = maplibregl.MercatorCoordinate.fromLngLat([p.lon, p.lat], heightM);
         const s = metresPerUnit * merc.meterInMercatorCoordinateUnits();
