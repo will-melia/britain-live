@@ -85,6 +85,10 @@ function sourceName(source: string) {
   return "a volunteer receiver";
 }
 
+// The longest ship built was 458 m. Above that the transponder is set up wrong, often with every
+// dimension field at its maximum (which reads as 512 x 64 m), so neither number can be trusted.
+const MAX_LENGTH_M = 460;
+
 export function toShips(features: unknown[], now: number, maxAgeMs: number): Ship[] {
   const byMmsi = new Map<number, Ship>();
   for (const feature of features) {
@@ -102,6 +106,8 @@ export function toShips(features: unknown[], now: number, maxAgeMs: number): Shi
     const heading = num(p.heading);
     const cog = num(p.cog);
     const sog = num(p.sog);
+    const length = positive(p.length);
+    const badSize = length !== null && length > MAX_LENGTH_M;
     byMmsi.set(mmsi, {
       mmsi,
       name: text(p.name),
@@ -118,8 +124,8 @@ export function toShips(features: unknown[], now: number, maxAgeMs: number): Shi
       flag: /^[A-Z]{2}$/.test(text(p.flag)) ? text(p.flag) : "",
       callsign: text(p.callsign),
       imo: positive(p.imo),
-      lengthM: positive(p.length),
-      widthM: positive(p.beam),
+      lengthM: badSize ? null : length,
+      widthM: badSize ? null : positive(p.beam),
       draughtM: positive(p.draught),
       status: STATUS[num(p.nav_status) ?? -1] ?? "",
       eta: formatEta(p.eta),
