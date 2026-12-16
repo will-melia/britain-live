@@ -340,7 +340,7 @@ export default function UkMap() {
           <TimeOfDay map={map} mode={timeMode} onModeChange={setTimeMode} onDarkness={onDarkness} />
         </>
       )}
-      <div className="absolute left-4 top-[4.25rem] z-10 flex flex-col gap-1 rounded-2xl bg-neutral-900/70 px-3 py-2 text-sm text-neutral-200 shadow-xl shadow-black/30 ring-1 ring-white/10 backdrop-blur-xl">
+      <div className="absolute left-4 top-[4.25rem] z-10 flex max-h-[calc(100%-16rem)] flex-col gap-1 overflow-y-auto rounded-2xl bg-neutral-900/70 px-3 py-2 text-sm text-neutral-200 shadow-xl shadow-black/30 ring-1 ring-white/10 backdrop-blur-xl">
         <label className="flex cursor-pointer items-center gap-2">
           <input type="checkbox" checked={roads} onChange={(e) => setRoads(e.target.checked)} />
           Roads

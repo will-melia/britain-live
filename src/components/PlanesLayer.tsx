@@ -221,7 +221,7 @@ export default function PlanesLayer({ map, visible }: { map: maplibregl.Map; vis
 
   return (
     <>
-      <div className="absolute bottom-8 left-4 z-10 max-w-xs rounded-xl bg-neutral-900/70 px-3 py-2 text-xs text-neutral-200 ring-1 ring-white/10 backdrop-blur-xl">
+      <div className="absolute bottom-8 left-4 z-10 max-w-xs sm:left-[15.5rem] rounded-xl bg-neutral-900/70 px-3 py-2 text-xs text-neutral-200 ring-1 ring-white/10 backdrop-blur-xl">
         <div>{status}</div>
         <div className="text-neutral-400">Aircraft data from adsb.lol, ODbL 1.0.</div>
       </div>

@@ -181,7 +181,7 @@ export default function RiversLayer({ map, visible }: { map: maplibregl.Map; vis
   };
 
   return (
-    <div className="absolute bottom-10 left-4 z-10 w-72 rounded-xl bg-neutral-900/80 px-3 py-2 text-xs text-neutral-200 ring-1 ring-white/10 backdrop-blur-xl">
+    <div className="absolute bottom-10 left-4 z-10 w-72 sm:bottom-24 sm:left-[15.5rem] rounded-xl bg-neutral-900/80 px-3 py-2 text-xs text-neutral-200 ring-1 ring-white/10 backdrop-blur-xl">
       <button type="button" className="flex w-full items-center justify-between gap-2 text-left font-semibold" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span>
           Floods: {count(1)} severe, {count(2)} warnings, {count(3)} alerts
