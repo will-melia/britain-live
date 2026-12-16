@@ -1,5 +1,5 @@
-// Builds src/data/rail-network.json.gz: GB rail, Underground and light rail as a connected graph
-// that trains can follow.
+// Builds src/data/rail-network.json.gz: GB rail, Underground, light rail and trams as a connected
+// graph that trains can follow.
 // Run by hand when the track data needs refreshing: node scripts/build-rail.mjs
 // Source: OpenStreetMap through the Overpass API (ODbL 1.0). Downloads are cached in .cache/rail/.
 import { existsSync } from "node:fs";
@@ -118,7 +118,7 @@ for (let south = BOX.south; south < BOX.north; south += TILE_DEG)
     for (const w of found) ways.set(w.id, w);
   }
 const all = [BOX.south, BOX.west, BOX.north, BOX.east].join(",");
-// Underground, metros and light rail (DLR). Few enough to ask for in one go. Trams are left out.
+// Underground, metros and light rail (DLR). Few enough to ask for in one go.
 const metroWays = await overpass(
   "metro",
   `way["railway"~"^(subway|light_rail)$"]["service"!~"^(yard|siding|spur)$"](${all});out body geom qt;`,
@@ -126,6 +126,19 @@ const metroWays = await overpass(
 );
 if (!metroWays) throw new Error("Overpass failed for metro lines; run the script again to resume");
 for (const w of metroWays) ways.set(w.id, w);
+// Trams and their stops, which are mapped differently from stations.
+const trams = await overpass(
+  "trams",
+  `(way["railway"="tram"]["service"!~"^(yard|siding|spur)$"](${all});node["railway"="tram_stop"](${all}););out body geom qt;`,
+  8,
+);
+if (!trams) throw new Error("Overpass failed for trams; run the script again to resume");
+for (const w of trams) if (w.type === "way") ways.set(w.id, w);
+// Whitehaven Tunnel: still mapped as closed for repairs, with a reopening date of 13 December
+// 2026. Without it trains go 270 km round. If it is still shut, no train will be timed through it.
+const extraWays = await overpass("extra", "way(5940205);out body geom qt;", 8);
+if (!extraWays) throw new Error("Overpass failed for extra ways; run the script again to resume");
+for (const w of extraWays) ways.set(w.id, w);
 const stopNodes = await overpass(
   "stations",
   `(node["railway"~"^(station|halt|junction)$"](${all});node["ref:tiploc"](${all}););out body;`,
@@ -138,7 +151,9 @@ const pos = new Map();
 const segments = [];
 for (const w of ways.values()) {
   const preferred = w.tags["railway:preferred_direction"];
-  const dir = preferred === "forward" ? 1 : preferred === "backward" ? -1 : 0;
+  // Tram tracks say which way they run with "oneway" instead.
+  const oneWay = w.tags.railway === "tram" && w.tags.oneway === "yes";
+  const dir = preferred === "forward" || (!preferred && oneWay) ? 1 : preferred === "backward" ? -1 : 0;
   w.nodes.forEach((id, i) => {
     pos.set(id, [w.geometry[i].lon, w.geometry[i].lat]);
     if (i) segments.push({ a: w.nodes[i - 1], b: id, dir, metro: w.tags.railway !== "rail", way: w.id, splits: [] });
@@ -177,11 +192,12 @@ segments.forEach((s, i) => {
 // The nearest point on every track way within SNAP_M of each station.
 const stations = [];
 let virtual = 0;
-for (const n of stopNodes) {
+for (const n of [...stopNodes, ...trams.filter((e) => e.type === "node")]) {
   const t = n.tags ?? {};
   const crs = t["ref:crs"];
   const tiploc = t["ref:tiploc"];
-  const metro = !crs && ["subway", "light_rail"].includes(t.station);
+  // Underground and light rail stations (many also carry a "Z.." code) and tram stops.
+  const metro = ["subway", "light_rail"].includes(t.station) || t.railway === "tram_stop";
   if (!t.name || (!crs && !tiploc && !metro && t.railway !== "junction")) continue;
   if (["tram", "miniature"].includes(t.station) && !crs) continue;
   const p = [n.lon, n.lat];

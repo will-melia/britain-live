@@ -1,4 +1,4 @@
-// GB rail, Underground and light rail as a graph, and routing along it. Server-side: the data file is several MB.
+// GB rail, Underground, light rail and trams as a graph, and routing along it. Server-side: the data file is several MB.
 // Built by scripts/build-rail.mjs from OpenStreetMap (ODbL).
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -9,13 +9,13 @@ import { bearing, metres, type LonLat, type TrainPath } from "./position.ts";
 export type RailData = {
   nodes: [number, number][];
   edges: number[][];
-  /** Indexes of the edges that are Underground, metro or light rail. */
+  /** Indexes of the edges that are Underground, metro, light rail or tram. */
   metro?: number[];
   stations: {
     name: string;
     crs?: string;
     tiploc?: string;
-    /** An Underground or light rail station. */
+    /** An Underground or light rail station, or a tram stop. */
     metro?: boolean;
     at: [number, number];
     nodes: number[];
@@ -38,6 +38,8 @@ const SHARP_TURN_DEG = 60; // a train cannot turn more than this at a junction..
 const REVERSAL_M = 3000; // ...except by reversing, which only wins when there is no other way
 // Cost factor for a main line train on metro track and the other way round. Some track is shared.
 const OTHER_NETWORK = 3;
+const SHORT_OF_STATION = 3; // cost per metre between where a train stops and the station point
+const SAME_PLACE_M = 600; // same-named stations this close are one place
 
 // A directed edge is edge * 2 (from -> to) or edge * 2 + 1 (to -> from).
 type Edge = {
@@ -58,6 +60,10 @@ const normalise = (name: string) =>
     .replace(/\b(rail|railway) station\b|\bstation$/g, "")
     .replace(/&/g, "and")
     .replace(/[^a-z0-9]+/g, "");
+
+// Both TfL and OpenStreetMap add notes to names: "Abbey Wood (London)", "New Cross ELL",
+// "Hammersmith (District and Piccadilly lines)".
+const plainName = (name: string) => name.replace(/\([^)]*\)|-Underground$| ELL$/g, "");
 
 export function createNetwork(data: RailData) {
   const nodes: LonLat[] = data.nodes.map(([x, y]) => [x / 1e5, y / 1e5]);
@@ -116,32 +122,54 @@ export function createNetwork(data: RailData) {
       if (!value) continue;
       // OSM sometimes lists several codes as "AAA;BBB".
       for (const v of value.split(";")) {
-        const key = `${kind}:${kind === "name" ? normalise(v) : v.trim().toUpperCase()}`;
-        byKey.set(key, [...(byKey.get(key) ?? []), s]);
+        const keys =
+          kind === "name"
+            ? new Set([`name:${normalise(v)}`, `name:${normalise(plainName(v))}`])
+            : [`${kind}:${v.trim().toUpperCase()}`];
+        for (const key of keys) byKey.set(key, [...(byKey.get(key) ?? []), s]);
       }
     }
   }
 
-  /**
-   * The station called `query`. Where several share a name, the one on the right network (main
-   * line, or `metro`) and then the one nearest `near`.
-   */
-  function findStation(query: string, near?: LonLat, metro = false): Station | null {
+  /** Every station that `query` could mean. */
+  function matches(query: string): Station[] {
     const code = query.trim().toUpperCase();
-    // TfL adds notes to some names: "Abbey Wood (London)", "Paddington (H&C Line)-Underground".
-    const plain = query.replace(/\([^)]*\)|-Underground$| ELL$/g, "");
-    let found =
-      byKey.get(`name:${normalise(query)}`) ??
-      byKey.get(`crs:${code}`) ??
-      byKey.get(`tiploc:${code}`) ??
-      byKey.get(`name:${normalise(plain)}`);
-    if (!found) return null;
-    const preferred = found.filter((s) => (metro ? s.metro : s.crs));
+    const plain = normalise(plainName(query));
+    // "Waterloo" from TfL is "London Waterloo" on the map, and there is another one near Liverpool.
+    const named = new Set([
+      ...(byKey.get(`name:${normalise(query)}`) ?? byKey.get(`name:${plain}`) ?? []),
+      ...(byKey.get(`name:london${plain}`) ?? []),
+    ]);
+    const found = named.size
+      ? [...named]
+      : (byKey.get(`crs:${code}`) ??
+        byKey.get(`tiploc:${code}`) ??
+        // And the other way round: "London Charing Cross" is plain "Charing Cross" on the map.
+        byKey.get(`name:${plain.replace(/^london/, "")}`) ??
+        []);
+    // A station beats a track junction named after it: "Willesden Junction (Acton Branch)".
+    const stops = found.filter((s) => s.crs || s.metro);
+    return stops.length ? stops : found;
+  }
+
+  const distanceTo = (s: Station, points: LonLat[]) => Math.min(...points.map((p) => metres(s.at, p)));
+
+  /**
+   * The station called `query`. Where several share a name, the one nearest any of `near`, then
+   * the one on the right network (main line, or `metro`).
+   */
+  function findStation(query: string, near: LonLat[] = [], metro = false): Station | null {
+    let found = matches(query);
+    if (!found.length) return null;
+    if (near.length) {
+      const closest = found.reduce((a, b) => (distanceTo(b, near) < distanceTo(a, near) ? b : a));
+      found = found.filter((s) => metres(s.at, closest.at) < SAME_PLACE_M);
+    }
+    const preferred = found.filter((s) => (metro ? s.metro : s.crs && !s.metro));
     if (preferred.length) found = preferred;
-    if (near) found = [...found].sort((a, b) => metres(a.at, near) - metres(b.at, near));
     // One station can be mapped as several points: serve all the tracks of those close by.
     const first = found[0];
-    const same = found.filter((s) => metres(s.at, first.at) < 500);
+    const same = found.filter((s) => metres(s.at, first.at) < SAME_PLACE_M);
     return { ...first, nodes: [...new Set(same.flatMap((s) => s.nodes))] };
   }
 
@@ -154,10 +182,12 @@ export function createNetwork(data: RailData) {
    * A* from every way of having reached the previous stop to every platform of the next one.
    * All the arrivals are kept, because the cheapest platform can be a dead end for the leg after.
    */
-  function route(starts: Arrival[], goal: Station, metro: boolean): Arrival[] {
-    const targets = new Set(goal.nodes);
-    const staying = starts.filter((a) => targets.has(a.node));
-    if (staying.length) return staying;
+  function route(starts: Arrival[], left: Station, goal: Station, metro: boolean): Arrival[] {
+    // Neighbouring stations can reach some of the same track. The train must still move on.
+    const shared = new Set(goal.name === left.name ? [] : left.nodes);
+    const targets = new Set(goal.nodes.filter((n) => !shared.has(n)));
+    const staying = starts.filter((a) => goal.nodes.includes(a.node));
+    if (staying.length && (goal.name === left.name || !targets.size)) return staying;
 
     const best = new Map<number, number>();
     const came = new Map<number, number>();
@@ -208,7 +238,8 @@ export function createNetwork(data: RailData) {
       if (targets.has(head(d))) {
         const legs = [d];
         for (let p = came.get(d)!; p >= 0; p = came.get(p)!) legs.push(p);
-        found.push({ d, node: head(d), cost: c, legs: legs.reverse(), from: origin.get(d)! });
+        const short = SHORT_OF_STATION * metres(nodes[head(d)], goal.at);
+        found.push({ d, node: head(d), cost: c + short, legs: legs.reverse(), from: origin.get(d)! });
         limit = Math.min(limit, c + REVERSAL_M);
       }
       for (const next of out[head(d)])
@@ -220,21 +251,26 @@ export function createNetwork(data: RailData) {
   /**
    * Turns a list of timed stops into a path along the track. Stops whose station we do not know,
    * or cannot reach by rail, are listed in `skipped` and the train runs past them. Set `metro`
-   * for an Underground or light rail train.
+   * for an Underground, light rail or tram service.
    */
   function trainPath(stops: Stop[], { metro = false } = {}): { path: TrainPath; skipped: string[] } {
     const skipped: string[] = [];
     const reached: { stop: Stop; arrivals: Arrival[] }[] = [];
     let previous: Station | null = null;
 
-    for (const stop of stops) {
-      const station = findStation(stop.station, previous?.at, metro);
+    for (const [i, stop] of stops.entries()) {
+      // The first stop has no stop behind it, so the ones ahead say which namesake is meant.
+      const near = previous ? [previous.at] : (stops.slice(i + 1).map((s) => matches(s.station)).find((m) => m.length) ?? []).map((s) => s.at);
+      const station = findStation(stop.station, near, metro);
       const last = reached[reached.length - 1];
       const arrivals: Arrival[] = !station
         ? []
         : last
-          ? route(last.arrivals, station, metro)
-          : station.nodes.map((node) => ({ d: null, node, cost: 0, legs: [], from: null }));
+          ? route(last.arrivals, previous!, station, metro)
+                    : station.nodes.map((node) => {
+              const cost = SHORT_OF_STATION * metres(nodes[node], station.at);
+              return { d: null, node, cost, legs: [], from: null };
+            });
       if (!arrivals.length) {
         skipped.push(stop.station);
         continue;

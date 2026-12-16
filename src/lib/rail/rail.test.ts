@@ -140,3 +140,25 @@ test("real network: London to York follows the East Coast Main Line", () => {
   const km = path.dist[path.dist.length - 1] / 1000;
   assert.ok(km > 295 && km < 310, `${km} km, expected about 303`);
 });
+
+test("picks the namesake that fits the journey, even for the first stop", () => {
+  const namesakes = createNetwork({
+    ...data,
+    stations: [
+      { name: "West", at: [900000, 5300000], nodes: [2] },
+      { name: "London West", crs: "LWS", at: [0, 5200000], nodes: [0] },
+      data.stations[1],
+    ],
+  });
+  const { path } = namesakes.trainPath([{ station: "West", time: 0 }, { station: "East", time: 1 }]);
+  assert.deepEqual(path.coords[0], [0, 52]);
+});
+
+test("real network: names written either way round, and the Cumbrian coast is unbroken", () => {
+  const net = railNetwork();
+  assert.equal(net.findStation("London Charing Cross")?.crs, "CHX");
+  assert.equal(net.findStation("Waterloo", [[-0.11, 51.5]])?.crs, "WAT");
+  const stops = ["Whitehaven", "Corkickle"].map((station, i) => ({ station, time: i }));
+  const { path } = net.trainPath(stops);
+  assert.ok(path.dist[path.dist.length - 1] < 3000);
+});
