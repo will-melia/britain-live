@@ -6,13 +6,17 @@ import { createPortal } from "react-dom";
 import type { MovingTrain } from "@/app/api/trains/positions/route";
 import type { LonLat } from "@/lib/rail/position";
 import { moveOnLeg, TRAIN_TICK_MS, type Furthest } from "@/lib/trainMotion";
+import { tflModel, type TrainModel } from "@/lib/trainModels";
 import { CARD_RANK, claimCard } from "./oneCard";
+import { createTrainModelLayer, TRAIN_MODEL_MIN_ZOOM, type TrainDraw, type TrainModelLayer } from "./trainModelLayer";
 import { LINE_COLOURS, OTHER_COLOUR, trainCard } from "./trainCard";
 
 type Response = { ageSec: number; trains?: MovingTrain[]; paths?: Record<string, LonLat[]>; error?: string | null };
 
 const REFETCH_MS = 30_000; // re-reads the shared server cache; the server decides when to call TfL
 const SOURCE = "london-trains";
+const FAR_SOURCE = `${SOURCE}-far`; // icons that give way to 3D models closer in
+const MODEL_LAYER = `${SOURCE}-3d`;
 const CARD_GAP_PX = 22;
 const EDGE_PX = 8;
 const ICON_SIZE: maplibregl.ExpressionSpecification = ["interpolate", ["linear"], ["zoom"], 6, 0.35, 10, 0.6, 13, 1];
@@ -75,7 +79,15 @@ function dot(colour: string): ImageData {
   return ctx.getImageData(0, 0, size, size);
 }
 
-type Placed = MovingTrain & { at: LonLat; heading: number | null; slot: number };
+// model is set only where the train can be drawn in 3D: overland, with a known stretch of track.
+type Placed = MovingTrain & {
+  at: LonLat;
+  heading: number | null;
+  slot: number;
+  model: TrainModel | null;
+  coords: LonLat[] | null;
+  fraction: number;
+};
 
 type Fetched = { trains: MovingTrain[]; paths: Record<string, LonLat[]>; ageSec: number; receivedAt: number };
 
@@ -88,17 +100,24 @@ function moveTrains(data: Fetched, furthest: Furthest): Placed[] {
     .map((t) => {
       let at: LonLat = [t.lon, t.lat];
       let heading: number | null = null;
-      const coords = t.leg && data.paths[t.leg.path];
+      let fraction = 0;
+      const coords = (t.leg && data.paths[t.leg.path]) || null;
       if (t.leg && coords) {
         const point = moveOnLeg(t.key, t.leg, coords, t.dueSec, elapsed, furthest);
-        [at, heading] = [point.at, point.bearing];
+        [at, heading, fraction] = [point.at, point.bearing, point.fraction];
       }
       const place = `${at[0].toFixed(4)},${at[1].toFixed(4)},${heading === null ? "" : Math.round(heading / 45) % 8}`;
       const n = taken.get(place) ?? 0;
       taken.set(place, n + 1);
-      return { ...t, at, heading, slot: n % SLOTS };
+      const model = coords ? tflModel(t.mode) : null;
+      return { ...t, at, heading, slot: n % SLOTS, model, coords, fraction };
     });
 }
+
+const toModels = (trains: Placed[]): TrainDraw[] =>
+  trains.flatMap(({ key, model, coords, fraction, slot }) =>
+    model && coords ? [{ key, model, coords, fraction, slot }] : [],
+  );
 
 const toGeoJson = (trains: Placed[]): GeoJSON.FeatureCollection => ({
   type: "FeatureCollection",
@@ -110,6 +129,7 @@ const toGeoJson = (trains: Placed[]): GeoJSON.FeatureCollection => ({
       properties: {
         key: t.key,
         slot: t.slot,
+        model: t.model !== null,
         rotate: t.heading ?? 0,
         icon: `${t.heading === null ? "train-dot" : "train"}-${line}`,
       },
@@ -117,8 +137,8 @@ const toGeoJson = (trains: Placed[]): GeoJSON.FeatureCollection => ({
   }),
 });
 
-// A little train for each London train, where it is estimated to be on the track, pointing the way it
-// is running. Click one for its details.
+// A train for each London train, where it is estimated to be on the track, pointing the way it is
+// running: in 3D close in, except on the Underground. Click one for its details.
 export default function TrainsLayer({ map, visible }: { map: maplibregl.Map; visible: boolean }) {
   const [status, setStatus] = useState("London trains: loading");
   const visibleRef = useRef(visible);
@@ -126,11 +146,13 @@ export default function TrainsLayer({ map, visible }: { map: maplibregl.Map; vis
   const trainsRef = useRef<Placed[]>([]);
   const fetchedRef = useRef<Fetched | null>(null);
   const furthestRef = useRef<Furthest>(new Map());
+  const modelsRef = useRef<TrainModelLayer | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
 
   useEffect(() => {
     visibleRef.current = visible;
-    if (map.getLayer(SOURCE)) map.setLayoutProperty(SOURCE, "visibility", visible ? "visible" : "none");
+    for (const id of [SOURCE, FAR_SOURCE, MODEL_LAYER])
+      if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", visible ? "visible" : "none");
   }, [map, visible]);
 
   useEffect(() => {
@@ -139,14 +161,16 @@ export default function TrainsLayer({ map, visible }: { map: maplibregl.Map; vis
     const draw = () => {
       if (cancelled) return;
       const source = map.getSource<maplibregl.GeoJSONSource>(SOURCE);
-      if (source) return void source.setData(toGeoJson(trainsRef.current));
+      if (source) {
+        modelsRef.current?.setTrains(toModels(trainsRef.current));
+        return void source.setData(toGeoJson(trainsRef.current));
+      }
       for (const [line, colour] of [...Object.entries(LINE_COLOURS), ["other", OTHER_COLOUR]]) {
         if (!map.hasImage(`train-${line}`)) map.addImage(`train-${line}`, carriages(colour), { pixelRatio: 2 });
         if (!map.hasImage(`train-dot-${line}`)) map.addImage(`train-dot-${line}`, dot(colour), { pixelRatio: 2 });
       }
       map.addSource(SOURCE, { type: "geojson", data: toGeoJson(trainsRef.current) });
-      map.addLayer({
-        id: SOURCE,
+      const icons: Omit<maplibregl.SymbolLayerSpecification, "id"> = {
         type: "symbol",
         source: SOURCE,
         layout: {
@@ -159,7 +183,13 @@ export default function TrainsLayer({ map, visible }: { map: maplibregl.Map; vis
           "icon-allow-overlap": true,
           "icon-ignore-placement": true,
         },
-      });
+      };
+      map.addLayer({ ...icons, id: SOURCE, filter: ["!", ["get", "model"]] });
+      map.addLayer({ ...icons, id: FAR_SOURCE, filter: ["get", "model"], maxzoom: TRAIN_MODEL_MIN_ZOOM });
+      modelsRef.current = createTrainModelLayer(MODEL_LAYER);
+      map.addLayer(modelsRef.current);
+      map.setLayoutProperty(MODEL_LAYER, "visibility", visibleRef.current ? "visible" : "none");
+      modelsRef.current.setTrains(toModels(trainsRef.current));
     };
     // The terrain source is added in the map's load handler, so it marks a map that is ready.
     const whenReady = () => (map.getSource("terrain") ? draw() : void map.once("load", draw));
@@ -191,34 +221,47 @@ export default function TrainsLayer({ map, visible }: { map: maplibregl.Map; vis
       if (!source || !fetchedRef.current || !visibleRef.current) return;
       trainsRef.current = moveTrains(fetchedRef.current, furthestRef.current);
       source.setData(toGeoJson(trainsRef.current));
+      modelsRef.current?.setTrains(toModels(trainsRef.current));
     }, TRAIN_TICK_MS);
     return () => {
       cancelled = true;
       clearInterval(refetch);
       clearInterval(tick);
       map.off("load", draw);
+      if (modelsRef.current && map.getLayer(MODEL_LAYER)) map.removeLayer(MODEL_LAYER);
+      modelsRef.current = null;
     };
   }, [map]);
 
   // Click a dot to see its details; click empty map to close.
   useEffect(() => {
     const close = () => setSelectedKey(null);
-    const at = (point: maplibregl.Point) =>
-      visibleRef.current && map.getLayer(SOURCE) ? map.queryRenderedFeatures(point, { layers: [SOURCE] })[0] : undefined;
+    const at = (point: maplibregl.Point): string | undefined => {
+      if (!visibleRef.current) return undefined;
+      const layers = [SOURCE, FAR_SOURCE].filter((id) => map.getLayer(id));
+      const icon = layers.length ? map.queryRenderedFeatures(point, { layers })[0] : undefined;
+      // The 3D trains are not map features, so they are picked from where they were drawn.
+      const model = map.getZoom() >= TRAIN_MODEL_MIN_ZOOM ? modelsRef.current?.pick(point.x, point.y) : null;
+      return (icon?.properties.key as string | undefined) ?? model ?? undefined;
+    };
     const onClick = (e: maplibregl.MapMouseEvent) => {
-      const key = at(e.point)?.properties.key as string | undefined;
+      const key = at(e.point);
       if (!key) close();
       else if (claimCard(close, CARD_RANK.train, e.originalEvent)) setSelectedKey(key);
     };
-    const onEnter = () => (map.getCanvas().style.cursor = "pointer");
-    const onLeave = () => (map.getCanvas().style.cursor = "");
+    // Only take back a cursor this layer set, so hovering over other things is left alone.
+    let over = false;
+    const onMove = (e: maplibregl.MapMouseEvent) => {
+      const found = at(e.point) !== undefined;
+      if (found) map.getCanvas().style.cursor = "pointer";
+      else if (over) map.getCanvas().style.cursor = "";
+      over = found;
+    };
     map.on("click", onClick);
-    map.on("mouseenter", SOURCE, onEnter);
-    map.on("mouseleave", SOURCE, onLeave);
+    map.on("mousemove", onMove);
     return () => {
       map.off("click", onClick);
-      map.off("mouseenter", SOURCE, onEnter);
-      map.off("mouseleave", SOURCE, onLeave);
+      map.off("mousemove", onMove);
     };
   }, [map]);
 
@@ -239,7 +282,8 @@ export default function TrainsLayer({ map, visible }: { map: maplibregl.Map; vis
     const turn = (((train.heading ?? 0) - map.getBearing()) * Math.PI) / 180;
     const out = offsetX(train.slot) * scale;
     const point = map.project(train.at);
-    const pos = { x: point.x + out * Math.cos(turn), y: point.y + out * Math.sin(turn) };
+    const drawn = train.model && zoom >= TRAIN_MODEL_MIN_ZOOM ? modelsRef.current?.screenOf(train.key) : null;
+    const pos = drawn ?? { x: point.x + out * Math.cos(turn), y: point.y + out * Math.sin(turn) };
     const view = map.getContainer();
     const { clientWidth: width, clientHeight: height } = view;
     if (pos.x < 0 || pos.y < 0 || pos.x > width || pos.y > height) {

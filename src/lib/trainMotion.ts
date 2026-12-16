@@ -87,7 +87,7 @@ export function moveOnLeg(
   dueSec: number,
   elapsed: number,
   furthest: Furthest,
-): { at: LonLat; bearing: number } {
+): { at: LonLat; bearing: number; fraction: number } {
   let fraction = leg.state === "end" ? 1 : 0;
   if (leg.state === "moving") {
     const before = furthest.get(key);
@@ -95,5 +95,5 @@ export function moveOnLeg(
     if (before?.path === leg.path) fraction = Math.max(fraction, before.fraction);
     furthest.set(key, { path: leg.path, fraction });
   }
-  return alongTrack(coords, fraction);
+  return { ...alongTrack(coords, fraction), fraction };
 }

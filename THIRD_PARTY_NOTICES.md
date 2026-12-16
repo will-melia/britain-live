@@ -27,6 +27,7 @@ Licences checked 2026-12-15. One row is added per feed as its layer is built.
 | Ship 3D model public/models/ships/tug.glb | CC BY 3.0 | "Boat" by Poly by Google, via Poly Pizza (poly.pizza/m/84-DYhLzxNq); textures resized | bundled file, no runtime calls | Yes with attribution |
 | Ship 3D model public/models/ships/lifeboat.glb (modified: smoke removed) | CC BY 3.0 | "Houseboat" by Poly by Google, via Poly Pizza (poly.pizza/m/6tC1nYlbK3w); textures resized | bundled file, no runtime calls | Yes with attribution |
 | Ship 3D model public/models/ships/military.glb | CC BY 3.0 | "low poly battleship" by angelo raffaele Catalano, via Poly Pizza (poly.pizza/m/cqV6mUkn7Ow); textures resized | bundled file, no runtime calls | Yes with attribution |
+| Train 3D models public/models/trains/*.glb (bullet, city, square: four carriages joined; tram: two cars joined; by scripts/build-trains.py) | CC0 1.0 | None required. Train Kit by Kenney, kenney.nl/assets/train-kit | bundled file, no runtime calls | Yes |
 | Open-Meteo (weather, 20 cities) | CC BY 4.0 data; free API is non-commercial | Weather data by Open-Meteo.com, CC BY 4.0, changes noted. | 15 min, one batched call | Only on a paid plan |
 
 | Environment Agency real-time flood-monitoring API (river levels, flood warnings; England, beta) | OGL v3.0 | This uses Environment Agency flood and river level data from the real-time data API (Beta). | 15 min; station and area locations daily | Yes with attribution |
