@@ -6,11 +6,13 @@ import { VERTICAL_SCALE } from "@/lib/config";
 // The colour is OSM building:colour, or a fixed colour OpenMapTiles assigns to building:material
 // (for example #5a81a0 means glass).
 
-const FLAT = "building-3d"; // the style's own layer, kept for the zoomed-out view
+const FLAT = "building-3d"; // the style's own layer, replaced by the two below
 const WALLS = "building-walls";
 export const ROOFS = "building-roofs";
 
-const FACADE_MIN_ZOOM = 15;
+// Not higher than the style's own building layer. In a tilted view the far tiles are a zoom level or two
+// below the map's, and a layer is only built for a tile at or above its minzoom.
+const FACADE_MIN_ZOOM = 14;
 const SIZE = 128; // image pixels, must be a power of two
 const CELLS = 4; // windows across and floors up in one image
 // Screen size of one wall image. Sets how big windows look.
@@ -203,5 +205,5 @@ export function addBuildingTextures(map: MapLibreMap) {
     },
     above,
   );
-  map.setLayerZoomRange(FLAT, map.getLayer(FLAT)!.minzoom ?? 14, FACADE_MIN_ZOOM);
+  map.setLayoutProperty(FLAT, "visibility", "none");
 }
