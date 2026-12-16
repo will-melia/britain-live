@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { isHelicopter } from "@/lib/aircraft";
 import { aircraftKind, type AircraftKind } from "@/lib/aircraftKind";
 import { MODELS } from "./aircraftModels";
+import { CARD_RANK, claimCard } from "./oneCard";
 import { planeCard, type Plane } from "./planeCard";
 import { PLANES_MODEL_LAYER, createPlanesModelLayer, type PlanesModelLayer } from "./planesModelLayer";
 
@@ -148,9 +149,12 @@ export default function PlanesLayer({ map, visible }: { map: maplibregl.Map; vis
 
   // Click a plane to see its details; click empty map to close.
   useEffect(() => {
+    const close = () => setSelectedId(null);
     const onClick = (e: maplibregl.MapMouseEvent) => {
       if (!visibleRef.current) return;
-      setSelectedId(layerRef.current?.pick(e.point.x, e.point.y) ?? null);
+      const id = layerRef.current?.pick(e.point.x, e.point.y) ?? null;
+      if (!id) close();
+      else if (claimCard(close, CARD_RANK.plane, e.originalEvent)) setSelectedId(id);
     };
     const onMove = (e: maplibregl.MapMouseEvent) => {
       if (!visibleRef.current) return;
