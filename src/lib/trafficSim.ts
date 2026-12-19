@@ -1,5 +1,8 @@
 // Simulated cars driving on the left along the road network. Pure code, so it can be tested.
 //
+// Vehicles come in six kinds (see VEHICLES), each with its own size, speed and Intelligent Driver Model
+// settings, and a spawn mix that depends on the road class. Everything below uses each vehicle's real length.
+//
 // Each car picks the road it will take at the end of the one it is on as soon as it joins it, so it can see
 // the queue on that road, slow for the corner, and turn smoothly onto it. Speed follows the Intelligent
 // Driver Model: smooth starts and stops, and no car drives into the one in front. No junction priority
@@ -8,14 +11,62 @@
 import { emptyNetwork, latOf, lonOf, refsAt, type Network, type Road } from "./trafficNetwork.ts";
 
 export const MAX_CARS = 700;
-export const CAR_LENGTH_M = 4.3;
 
-// Intelligent Driver Model.
-const ACCEL = 1.6; // m/s², comfortable acceleration
-const DECEL = 2.5; // m/s², comfortable braking
-const HARD_BRAKE = 9; // m/s², never more than this
-const MIN_GAP_M = 2; // bumper to bumper at a standstill
-const HEADWAY_S = 1.2; // seconds of road kept to the car in front
+export type VehicleKind = "hatchback" | "saloon" | "van" | "bus" | "lorry" | "motorbike";
+export const VEHICLE_KINDS: readonly VehicleKind[] = ["hatchback", "saloon", "van", "bus", "lorry", "motorbike"];
+
+// What makes each kind drive and look different. Lengths are the typical ones; each vehicle's own length is
+// this times a random factor in lenVar. The Intelligent Driver Model settings: accel and decel are comfortable
+// rates (m/s²), headway the seconds of road kept to the vehicle in front, minGap the bumper-to-bumper gap at a
+// standstill (m), hardBrake the most it will ever brake at. speed is the range of driver speed factors.
+export type VehicleSpec = {
+  length: number; // m
+  width: number; // m
+  height: number; // m, roof of the body, for drawing
+  lenVar: [number, number];
+  speed: [number, number];
+  accel: number;
+  decel: number;
+  hardBrake: number;
+  headway: number;
+  minGap: number;
+};
+export const VEHICLES: Record<VehicleKind, VehicleSpec> = {
+  hatchback: { length: 4.3, width: 1.8, height: 1.4, lenVar: [0.9, 1.15], speed: [0.85, 1.15], accel: 1.6, decel: 2.5, hardBrake: 9, headway: 1.2, minGap: 2 },
+  saloon: { length: 4.7, width: 1.85, height: 1.45, lenVar: [0.95, 1.1], speed: [0.88, 1.15], accel: 1.7, decel: 2.5, hardBrake: 9, headway: 1.2, minGap: 2 },
+  van: { length: 5.4, width: 2, height: 2.1, lenVar: [0.95, 1.1], speed: [0.85, 1.05], accel: 1.3, decel: 2.4, hardBrake: 8, headway: 1.4, minGap: 2.2 },
+  bus: { length: 10.6, width: 2.5, height: 4.3, lenVar: [0.97, 1.05], speed: [0.8, 0.95], accel: 1, decel: 2, hardBrake: 6, headway: 1.6, minGap: 2.5 },
+  lorry: { length: 12, width: 2.5, height: 3.9, lenVar: [0.8, 1.15], speed: [0.8, 0.95], accel: 0.8, decel: 2, hardBrake: 6.5, headway: 1.8, minGap: 3 },
+  motorbike: { length: 2.1, width: 0.8, height: 1.5, lenVar: [0.95, 1.05], speed: [0.95, 1.25], accel: 3, decel: 3.5, hardBrake: 9, headway: 1, minGap: 1.5 },
+};
+export const CAR_LENGTH_M = VEHICLES.hatchback.length;
+
+// Relative weights of each kind on each road class, in VEHICLE_KINDS order: hatchback, saloon, van, bus, lorry,
+// motorbike. Lorries and buses stay off the small roads (minor, service); vans are common on those; motorbikes
+// are few everywhere. A road class not listed uses the minor row.
+const MIX: Record<string, readonly number[]> = {
+  motorway: [44, 22, 12, 2, 18, 2],
+  trunk: [44, 21, 12, 4, 16, 3],
+  primary: [46, 21, 13, 6, 11, 3],
+  secondary: [48, 20, 15, 8, 6, 3],
+  tertiary: [51, 21, 17, 4, 3, 4],
+  minor: [54, 22, 19, 0, 0, 5],
+  service: [47, 15, 31, 0, 0, 7],
+};
+
+// The kind of vehicle to spawn on a road of this class. r is a random number in [0, 1).
+export function pickKind(cls: string, r: number): VehicleKind {
+  const w = MIX[cls] ?? MIX.minor;
+  let total = 0;
+  for (const x of w) total += x;
+  let pick = r * total;
+  for (let k = 0; k < w.length; k++) {
+    if (w[k] <= 0) continue;
+    pick -= w[k];
+    if (pick < 0) return VEHICLE_KINDS[k];
+  }
+  return "hatchback";
+}
 
 const LANE_SPEED = 1.5; // m/s sideways when changing lane
 const SETTLE_PER_S = 3; // how fast a leftover sideways jump fades out
@@ -39,8 +90,9 @@ export type Car = {
   speedFactor: number; // some drivers are faster than others
   lane: 1 | -1; // on a wide one-way road: left or right lane
   offset: number; // metres left of the road line, relative to its direction of travel
-  len: number;
-  colour: number;
+  kind: VehicleKind;
+  len: number; // metres, bumper to bumper; this vehicle's own, around VEHICLES[kind].length
+  colour: number; // 0..7, an index into the layer's palette for this kind
   next?: Next | null; // the road it takes at the end of this one; null = dead end; undefined = not chosen yet
   prev?: Prev; // the road it came off, for a smooth heading just after a junction
   h?: number; // ground height under it, kept by the layer
@@ -177,10 +229,15 @@ export function carPose(car: Car, out: Pose, dt = 0): Pose {
   return out;
 }
 
-// Where the car sits across the road. Two-way roads: the left lane. Wide one-way roads: either lane. Narrow
-// one-way roads: the middle.
-export function laneOffset(road: Road, lane: 1 | -1): number {
-  if (road.oneway === 0) return road.width / 4;
+// Where a vehicle of this width sits across the road. Two-way roads: the middle of the left lane, but a wide
+// vehicle on a narrow road moves over as far as it must to keep clear of the centre line (and a bus does not
+// clip the kerb). Wide one-way roads: either lane. Narrow one-way roads: the middle.
+export function laneOffset(road: Road, lane: 1 | -1, width = 0): number {
+  if (road.oneway === 0) {
+    const centre = road.width / 4;
+    const clear = width / 2 + 0.1; // its inner side stays this clear of the centre line
+    return Math.max(clear, Math.min(centre, road.width / 2 - width / 2));
+  }
   return road.width >= 11 ? (lane * road.width) / 4 : 0;
 }
 
@@ -189,10 +246,10 @@ const laneKey = (road: Road, dir: 1 | -1, lane: 1 | -1) =>
   road.n * 4 + (dir === 1 ? 0 : 2) + (road.oneway !== 0 && road.width >= 11 && lane === -1 ? 1 : 0);
 
 // Fastest a car may go this far before a corner, braking comfortably, to take it at a sensible speed.
-function cornerSpeed(dot: number, distM: number): number {
+function cornerSpeed(dot: number, distM: number, decel: number): number {
   if (dot > 0.95) return Infinity;
   const corner = 4 + 10 * Math.max(0, dot) ** 2; // about 4 m/s for a right angle
-  return Math.sqrt(corner * corner + 2 * DECEL * Math.max(0, distM));
+  return Math.sqrt(corner * corner + 2 * decel * Math.max(0, distM));
 }
 
 export class Traffic {
@@ -270,7 +327,9 @@ export class Traffic {
     const dir: 1 | -1 = road.oneway === 0 ? (this.rng() < 0.5 ? 1 : -1) : road.oneway;
     const lane: 1 | -1 = this.rng() < 0.5 ? 1 : -1;
     const s = this.rng() * road.length;
-    const len = CAR_LENGTH_M * (0.9 + this.rng() * 0.25);
+    const kind = pickKind(road.cls, this.rng());
+    const spec = VEHICLES[kind];
+    const len = spec.length * (spec.lenVar[0] + this.rng() * (spec.lenVar[1] - spec.lenVar[0]));
     if (canSpawn) {
       const p = pointAt(road, s, [0, 0]);
       if (!canSpawn(p[0], p[1])) return null;
@@ -278,9 +337,9 @@ export class Traffic {
     // Not on top of another car in the same lane.
     const key = laneKey(road, dir, lane);
     for (const o of this.cars) {
-      if (o.key === key && Math.abs(o.s - s) < (len + o.len) / 2 + MIN_GAP_M + 4) return null;
+      if (o.key === key && Math.abs(o.s - s) < (len + o.len) / 2 + spec.minGap + 4) return null;
     }
-    const speedFactor = 0.85 + this.rng() * 0.3;
+    const speedFactor = spec.speed[0] + this.rng() * (spec.speed[1] - spec.speed[0]);
     const car: Car = {
       id: this.nextId++,
       road,
@@ -289,7 +348,8 @@ export class Traffic {
       v: road.speed * speedFactor * 0.6,
       speedFactor,
       lane,
-      offset: laneOffset(road, lane),
+      offset: laneOffset(road, lane, spec.width),
+      kind,
       len,
       colour: Math.floor(this.rng() * 8),
       jx: 0,
@@ -430,6 +490,7 @@ export class Traffic {
   private junctionLeader(car: Car, remaining: number): { gap: number; v: number } | null {
     const n = car.next;
     if (!n || remaining > CLAIM_M) return null;
+    const spec = VEHICLES[car.kind];
     let gap = Infinity;
     let v = 0;
     const held = this.claims.get(Traffic.entryKey(n));
@@ -438,13 +499,13 @@ export class Traffic {
       v = held.car.v;
     }
     // Traffic already on that road, coming up to where this car joins it.
-    const committed = remaining - car.len / 2 < (car.v * car.v) / (2 * DECEL) + 0.3;
+    const committed = remaining - car.len / 2 < (car.v * car.v) / (2 * spec.decel) + 0.3;
     if (!committed) {
       const entry = n.road.cum[n.i] * n.dir;
       const c = this.frontmostBehind(laneKey(n.road, n.dir, n.lane), entry, car);
       const giveWayS = car.wait > MAX_WAIT_S ? 0.8 : GIVE_WAY_S; // after a long wait, take a smaller gap
       if (c && entry - c.prog - c.len / 2 < c.v * giveWayS + 4) {
-        const line = remaining - car.len / 2 + MIN_GAP_M - 0.5;
+        const line = remaining - car.len / 2 + spec.minGap - 0.5;
         if (line < gap) {
           gap = line;
           v = 0;
@@ -464,6 +525,7 @@ export class Traffic {
     // Speeds, from the positions at the start of the step.
     for (let i = 0; i < cars.length; i++) {
       const car = cars[i];
+      const spec = VEHICLES[car.kind];
       if (car.next === undefined) car.next = this.choose(car);
       const remaining = car.dir === 1 ? car.road.length - car.s : car.s;
       let v0 = car.road.speed * car.speedFactor;
@@ -481,7 +543,7 @@ export class Traffic {
           gap = remaining + (lead.prog - entry) - (lead.len + car.len) / 2;
           leadV = lead.v;
         }
-        v0 = Math.min(v0, cornerSpeed(n.dot, remaining - car.len / 2));
+        v0 = Math.min(v0, cornerSpeed(n.dot, remaining - car.len / 2, spec.decel));
         const j = this.junctionLeader(car, remaining);
         if (j && j.gap < gap) {
           gap = j.gap;
@@ -490,12 +552,12 @@ export class Traffic {
         if (j && car.v < 0.5) car.wait += dt;
       } else {
         // Dead end: pull up at the end, as if behind a parked car there.
-        gap = remaining - car.len / 2 + MIN_GAP_M - DEAD_END_STOP_M;
+        gap = remaining - car.len / 2 + spec.minGap - DEAD_END_STOP_M;
       }
-      const sStar = MIN_GAP_M + Math.max(0, car.v * HEADWAY_S + (car.v * (car.v - leadV)) / (2 * Math.sqrt(ACCEL * DECEL)));
+      const sStar = spec.minGap + Math.max(0, car.v * spec.headway + (car.v * (car.v - leadV)) / (2 * Math.sqrt(spec.accel * spec.decel)));
       const free = 1 - (car.v / Math.max(v0, 0.1)) ** 4;
-      const acc = gap === Infinity ? ACCEL * free : ACCEL * (free - (sStar / Math.max(gap, 0.1)) ** 2);
-      car.v = Math.max(0, car.v + Math.max(-HARD_BRAKE, Math.min(ACCEL, acc)) * dt);
+      const acc = gap === Infinity ? spec.accel * free : spec.accel * (free - (sStar / Math.max(gap, 0.1)) ** 2);
+      car.v = Math.max(0, car.v + Math.max(-spec.hardBrake, Math.min(spec.accel, acc)) * dt);
       // Never into the car in front, whatever the braking limit says.
       if (ahead) car.v = Math.min(car.v, Math.max(0, gap - 0.5) / dt + ahead.v);
     }
@@ -518,7 +580,7 @@ export class Traffic {
       const settle = Math.exp(-dt * SETTLE_PER_S);
       car.jx *= settle;
       car.jy *= settle;
-      const want = laneOffset(car.road, car.lane);
+      const want = laneOffset(car.road, car.lane, VEHICLES[car.kind].width);
       const d = want - car.offset;
       const max = LANE_SPEED * dt;
       car.offset += Math.abs(d) <= max ? d : Math.sign(d) * max;
