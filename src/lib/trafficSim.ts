@@ -71,6 +71,46 @@ export function pickKind(cls: string, r: number): VehicleKind {
   return "hatchback";
 }
 
+// Brake lights. A vehicle's brakes are "on" once it slows harder than BRAKE_ON_MS2, and stay on until it is
+// clearly easing off (below BRAKE_OFF_MS2), so lights do not flicker as the Intelligent Driver Model's
+// acceleration wobbles around zero. A vehicle at a standstill keeps them on while it is held (queue, give way,
+// dead end) and releases them as it starts to pull away.
+export const BRAKE_ON_MS2 = 0.9; // m/s², braking harder than this lights them
+export const BRAKE_OFF_MS2 = 0.25; // m/s², braking less than this (or speeding up) lets them go
+const BRAKE_HOLD_V = 0.4; // m/s, below this the vehicle counts as stopped
+const BRAKE_START_MS2 = 0.3; // m/s², a stopped vehicle accelerating at least this hard has let go of the brake
+const BRAKE_RISE_PER_S = 14; // how fast the lit level rises: near instant
+const BRAKE_FALL_PER_S = 5; // and fades, so a tap on the brake still shows
+
+// Is the brake on, given whether it was and the acceleration just applied (m/s², negative = slowing) at speed v?
+export function brakeOn(was: boolean, acc: number, v: number): boolean {
+  if (v < BRAKE_HOLD_V) return acc < BRAKE_START_MS2;
+  if (was) return acc < -BRAKE_OFF_MS2;
+  return acc < -BRAKE_ON_MS2;
+}
+
+// The lit level of the brake lights, 0..1, easing towards on or off over dt seconds.
+export function easeBrake(level: number, on: boolean, dt: number): number {
+  if (on) return Math.min(1, level + BRAKE_RISE_PER_S * dt);
+  return Math.max(0, level - BRAKE_FALL_PER_S * dt);
+}
+
+const smooth = (a: number, b: number, x: number) => {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
+
+// How lit the lamps are for a night level (0 = day, 1 = full night, from the map's clock): headlights come on at
+// dusk (a little before it is really dark, as drivers do) and the tail lights glow dimly with them. Brake lights
+// are separate (Car.brake) and add to the tail level, day or night.
+export type LampLevels = { head: number; tail: number };
+export function lampLevels(night: number, out: LampLevels = { head: 0, tail: 0 }): LampLevels {
+  const on = smooth(0.12, 0.45, night);
+  out.head = on;
+  out.tail = on * 0.4;
+  return out;
+}
+
 const LANE_SPEED = 1.5; // m/s sideways when changing lane
 const SETTLE_PER_S = 3; // how fast a leftover sideways jump fades out
 const TURN_PER_S = 7; // how fast the car swings round to face the way it is going
@@ -107,6 +147,8 @@ export type Car = {
   wait: number; // seconds spent giving way at this junction
   key: number; // which lane of which road, for queueing
   prog: number; // how far along that lane: s * dir
+  braking: boolean; // the brake is on (with a little hysteresis, see brakeOn)
+  brake: number; // brake light level 0..1, eased so it fades and does not pop
 };
 
 export type Rng = () => number;
@@ -361,6 +403,8 @@ export class Traffic {
       wait: 0,
       key,
       prog: s * dir,
+      braking: false,
+      brake: 0,
     };
     this.cars.push(car);
     return car;
@@ -560,9 +604,13 @@ export class Traffic {
       const sStar = spec.minGap + Math.max(0, car.v * spec.headway + (car.v * (car.v - leadV)) / (2 * Math.sqrt(spec.accel * spec.decel)));
       const free = 1 - (car.v / Math.max(v0, 0.1)) ** 4;
       const acc = gap === Infinity ? spec.accel * free : spec.accel * (free - (sStar / Math.max(gap, 0.1)) ** 2);
+      const v0Speed = car.v;
       car.v = Math.max(0, car.v + Math.max(-spec.hardBrake, Math.min(spec.accel, acc)) * dt);
       // Never into the car in front, whatever the braking limit says.
       if (ahead) car.v = Math.min(car.v, Math.max(0, gap - 0.5) / dt + ahead.v);
+      // The brake lights follow the acceleration that was really applied (after all the limits above).
+      car.braking = brakeOn(car.braking, (car.v - v0Speed) / dt, car.v);
+      car.brake = easeBrake(car.brake, car.braking, dt);
     }
 
     for (const car of cars) {
