@@ -11,7 +11,7 @@ import {
   type Road,
   type TileId,
 } from "@/lib/trafficNetwork";
-import { carPose, MAX_CARS, Traffic, VEHICLES, VEHICLE_KINDS, type Pose, type VehicleKind } from "@/lib/trafficSim";
+import { carPose, lampLevels, MAX_CARS, Traffic, VEHICLES, VEHICLE_KINDS, type LampLevels, type Pose, type VehicleKind } from "@/lib/trafficSim";
 import { buildVehicleModel, VEHICLE_COLOURS } from "./trafficVehicleModels";
 
 export const TRAFFIC_LAYER = "traffic-3d";
@@ -32,6 +32,19 @@ const KEEP_CELLS = 400; // cells kept in memory once built
 const KEEP_DECODED = 60; // read map tiles kept between frames while cells are built
 const TARGET_FPS = 60; // the cars' frame rate cap, on displays faster than this
 const HEIGHT_EVERY = 20; // frames between ground-height lookups for each car
+
+// Night look. All of it is driven by one number (0 = day, 1 = full night) that the map's clock gives, and is
+// free in daylight: the lamp glow is one emissive term in the shader, the beams are one extra draw call that is
+// skipped until the headlights come on, and the body darkening is just the two scene lights turned down.
+const AMBIENT_DAY = 2.2;
+const AMBIENT_NIGHT = 0.85;
+const SUN_DAY = 2.2;
+const SUN_NIGHT = 0.4;
+const NIGHT_TINT = { r: 0.66, g: 0.74, b: 1 }; // the ambient light's colour at full night, cool and dim
+const BEAM_MIN = 0.02; // below this the beams are not drawn at all
+const BEAM_LEN_M = 13;
+const BEAM_LEN_BIKE_M = 8;
+const BEAM_LIFT_M = 0.2; // above the road, to stay clear of it in the depth buffer
 
 const ROAD_FILTER: maplibregl.FilterSpecification = ["match", ["get", "class"], ROAD_CLASSES, true, false];
 
@@ -89,7 +102,58 @@ function toRoadFeatures(features: maplibregl.GeoJSONFeature[], tile: TileId): Ro
   return out;
 }
 
-export type TrafficLayer = maplibregl.CustomLayerInterface & { carCount: () => number };
+export type TrafficLayer = maplibregl.CustomLayerInterface & {
+  carCount: () => number;
+  // The night level 0..1 (0 = day): lamps, beams and the dimmer, cooler light on the bodies follow it.
+  setNight: (night: number) => void;
+};
+
+// One soft wedge of light on the ground, nose along +Z from 0 to 1, bright at the vehicle and fading to
+// nothing (black adds nothing under additive blending, so the fade is in the vertex colours).
+function beamGeometry(): THREE.BufferGeometry {
+  const g = new THREE.BufferGeometry();
+  const near = 0.45;
+  const far = 1.5;
+  g.setAttribute("position", new THREE.BufferAttribute(new Float32Array([-near, 0, 0, near, 0, 0, far, 0, 1, -far, 0, 1]), 3));
+  const lit = [0.32, 0.27, 0.15];
+  g.setAttribute("color", new THREE.BufferAttribute(new Float32Array([...lit, ...lit, 0, 0, 0, 0, 0, 0]), 3));
+  g.setIndex([0, 2, 1, 0, 3, 2]); // wound to face up (+Y here, which the instance basis turns to up on the map)
+  return g;
+}
+
+// Adds the lamp glow to the standard material: each model's lamp vertices (attribute "lamp": 1 head, 2 tail) glow
+// by a level that is the same for every vehicle (uHead, uTail) plus, for tail lamps, the vehicle's own brake
+// level (the per-instance attribute "brake"). The glow is added to the emissive term, so the instance's body
+// colour does not tint it, and lamp vertices keep their own colour.
+function addLampGlow(material: THREE.MeshStandardMaterial, uniforms: { uHead: { value: number }; uTail: { value: number } }) {
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uHead = uniforms.uHead;
+    shader.uniforms.uTail = uniforms.uTail;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+        attribute float lamp;
+        attribute float brake;
+        uniform float uHead;
+        uniform float uTail;
+        varying vec3 vLamp;`,
+      )
+      .replace(
+        "#include <color_vertex>",
+        `#include <color_vertex>
+        vLamp = vec3(0.0);
+        if (lamp > 0.5) {
+          vColor.rgb = color.rgb;
+          if (lamp < 1.5) vLamp = vec3(1.0, 0.92, 0.72) * (uHead * 2.2);
+          else vLamp = vec3(1.0, 0.07, 0.04) * (min(1.0, uTail + brake) * 2.4);
+        }`,
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", `#include <common>\n        varying vec3 vLamp;`)
+      .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>\n        totalEmissiveRadiance += vLamp;`);
+  };
+}
 
 export function createTrafficLayer(): TrafficLayer {
   let map: maplibregl.Map;
@@ -98,10 +162,15 @@ export function createTrafficLayer(): TrafficLayer {
   const camera = new THREE.PerspectiveCamera();
   const traffic = new Traffic();
   // One InstancedMesh per vehicle kind: six draw calls at most, however many vehicles there are.
-  type Slot = { kind: VehicleKind; mesh: THREE.InstancedMesh; count: number };
+  type Slot = { kind: VehicleKind; mesh: THREE.InstancedMesh; count: number; brake: THREE.InstancedBufferAttribute };
   const slots: Slot[] = [];
   const slotOf = {} as Record<VehicleKind, Slot>;
   let material: THREE.MeshStandardMaterial | null = null;
+  let beams: THREE.InstancedMesh | null = null;
+  let beamMaterial: THREE.MeshBasicMaterial | null = null;
+  const lampUniforms = { uHead: { value: 0 }, uTail: { value: 0 } };
+  const lamps: LampLevels = { head: 0, tail: 0 };
+  let night = 0;
   let removed = false;
 
   // Road cells: built once, kept (what a cell holds never changes, whichever map tiles it was read from).
@@ -122,8 +191,9 @@ export function createTrafficLayer(): TrafficLayer {
   let frame = 0;
   let shown = 0;
 
-  scene.add(new THREE.AmbientLight(0xffffff, 2.2));
-  const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+  const ambient = new THREE.AmbientLight(0xffffff, AMBIENT_DAY);
+  scene.add(ambient);
+  const sun = new THREE.DirectionalLight(0xffffff, SUN_DAY);
   sun.position.set(-1, -1.5, 2);
   scene.add(sun);
 
@@ -134,6 +204,9 @@ export function createTrafficLayer(): TrafficLayer {
   const colY = new THREE.Vector3();
   const colZ = new THREE.Vector3();
   const clip = new THREE.Vector4();
+  const beamBasis = new THREE.Matrix4();
+  const beamX = new THREE.Vector3();
+  const beamZ = new THREE.Vector3();
   const pose: Pose = { x: 0, y: 0, fx: 0, fy: 0, scale: 0 };
   let origin = { x: 0, y: 0 };
 
@@ -334,17 +407,37 @@ export function createTrafficLayer(): TrafficLayer {
       renderer = new THREE.WebGLRenderer({ canvas: m.getCanvas(), context: gl, antialias: true });
       renderer.autoClear = false;
       material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.2 });
+      addLampGlow(material, lampUniforms);
       for (const kind of VEHICLE_KINDS) {
-        const mesh = new THREE.InstancedMesh(buildVehicleModel(kind).geometry, material, MAX_CARS);
+        const geometry = buildVehicleModel(kind).geometry;
+        const brake = new THREE.InstancedBufferAttribute(new Float32Array(MAX_CARS), 1);
+        brake.setUsage(THREE.DynamicDrawUsage);
+        geometry.setAttribute("brake", brake);
+        const mesh = new THREE.InstancedMesh(geometry, material, MAX_CARS);
         mesh.frustumCulled = false;
         mesh.setColorAt(0, VEHICLE_COLOURS[kind][0]); // allocates the colour buffer before the first draw
         mesh.count = 0;
         mesh.visible = false;
         scene.add(mesh);
-        const slot = { kind, mesh, count: 0 };
+        const slot = { kind, mesh, count: 0, brake };
         slots.push(slot);
         slotOf[kind] = slot;
       }
+      // The headlight beams: one mesh, one instance per vehicle, drawn only while the lights are on.
+      beamMaterial = new THREE.MeshBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      });
+      beams = new THREE.InstancedMesh(beamGeometry(), beamMaterial, MAX_CARS);
+      beams.frustumCulled = false;
+      beams.count = 0;
+      beams.visible = false;
+      beams.renderOrder = 1; // after the vehicles
+      scene.add(beams);
       m.on("sourcedata", onSourceData);
     },
 
@@ -353,6 +446,8 @@ export function createTrafficLayer(): TrafficLayer {
       if (raf) cancelAnimationFrame(raf);
       m.off("sourcedata", onSourceData);
       for (const slot of slots) slot.mesh.geometry.dispose();
+      beams?.geometry.dispose();
+      beamMaterial?.dispose();
       material?.dispose();
       renderer.dispose();
     },
@@ -381,6 +476,16 @@ export function createTrafficLayer(): TrafficLayer {
       camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
       haveView = true;
 
+      // Night: the lamp levels, the scene lights, and whether the beams are drawn this frame.
+      lampLevels(night, lamps);
+      lampUniforms.uHead.value = lamps.head;
+      lampUniforms.uTail.value = lamps.tail;
+      ambient.intensity = AMBIENT_DAY + (AMBIENT_NIGHT - AMBIENT_DAY) * night;
+      ambient.color.setRGB(1 + (NIGHT_TINT.r - 1) * night, 1 + (NIGHT_TINT.g - 1) * night, 1 + (NIGHT_TINT.b - 1) * night);
+      sun.intensity = SUN_DAY + (SUN_NIGHT - SUN_DAY) * night;
+      const withBeams = lamps.head > BEAM_MIN && beams !== null;
+      if (beamMaterial) beamMaterial.color.setScalar(lamps.head * 0.8);
+
       for (const slot of slots) slot.count = 0;
       let n = 0;
       for (const car of traffic.cars) {
@@ -402,16 +507,37 @@ export function createTrafficLayer(): TrafficLayer {
         const palette = VEHICLE_COLOURS[car.kind];
         slot.mesh.setMatrixAt(slot.count, basis);
         slot.mesh.setColorAt(slot.count, palette[car.colour % palette.length]);
+        slot.brake.array[slot.count] = car.brake;
+        if (withBeams) {
+          // The wedge starts at the nose: sideways across the vehicle's width, along the ground the way it faces.
+          const spec = VEHICLES[car.kind];
+          const reach = (car.kind === "motorbike" ? BEAM_LEN_BIKE_M : BEAM_LEN_M) * perM;
+          const half = (car.len / 2) * perM;
+          beamX.set(colX.x * spec.width * 0.9, colX.y * spec.width * 0.9, 0);
+          beamZ.set(pose.fx * reach, pose.fy * reach, 0);
+          beamBasis.makeBasis(beamX, colY, beamZ).setPosition(
+            pose.x - origin.x + pose.fx * half,
+            pose.y - origin.y + pose.fy * half,
+            ((car.h ?? 0) + BEAM_LIFT_M) * perM,
+          );
+          beams!.setMatrixAt(n, beamBasis);
+        }
         slot.count++;
         n++;
       }
       shown = n;
-      for (const { mesh, count } of slots) {
+      for (const { mesh, count, brake } of slots) {
         mesh.count = count;
         mesh.visible = count > 0;
         if (!count) continue;
         mesh.instanceMatrix.needsUpdate = true;
         if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+        brake.needsUpdate = true;
+      }
+      if (beams) {
+        beams.count = withBeams ? n : 0;
+        beams.visible = withBeams && n > 0;
+        if (withBeams) beams.instanceMatrix.needsUpdate = true;
       }
 
       renderer.resetState();
@@ -423,5 +549,10 @@ export function createTrafficLayer(): TrafficLayer {
     },
 
     carCount: () => shown,
+
+    setNight(value) {
+      night = Math.min(1, Math.max(0, value));
+      if (map) map.triggerRepaint();
+    },
   };
 }

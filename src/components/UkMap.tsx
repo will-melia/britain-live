@@ -394,7 +394,7 @@ export default function UkMap() {
         </label>
         {map && <WeatherMapsLayer map={map} enabled={{ radar, fog, cloud }} />}
         {map && <ShipsLayer map={map} visible={ships} />}
-        {map && <TrafficLayer map={map} visible={cars} />}
+        {map && <TrafficLayer map={map} visible={cars} night={dark} />}
         {map && <TrainsLayer map={map} visible={trains} />}
         {map && <NationalTrainsLayer map={map} visible={nationalTrains} />}
       </div>
