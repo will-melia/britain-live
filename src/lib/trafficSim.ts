@@ -2,8 +2,11 @@
 //
 // Each car picks the road it will take at the end of the one it is on as soon as it joins it, so it can see
 // the queue on that road, slow for the corner, and turn smoothly onto it. Speed follows the Intelligent
-// Driver Model: smooth starts and stops, and no car drives into the one in front. No junction priority
-// yet: cars joining a road from the side do not give way.
+// Driver Model: smooth starts and stops, and no car drives into the one in front. Junctions have simple
+// priority rules and no signals or road signs: a car joining a road part way along it gives way, waiting at
+// the line until the traffic on that road is GIVE_WAY_S seconds off (and taking a smaller gap after
+// MAX_WAIT_S, so nothing locks up for good). Cars from different roads joining the same lane within CLAIM_M
+// of the junction zip-merge: the one nearest the junction goes first and the rest fall in behind.
 
 import { emptyNetwork, latOf, lonOf, refsAt, type Network, type Road } from "./trafficNetwork.ts";
 

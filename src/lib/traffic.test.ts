@@ -257,3 +257,131 @@ test("a cell built from the smaller tiles that make it up has the same roads as 
   const joined = [...net.nodes.values()].some((refs) => new Set(refs.map((r) => r.road)).size === 2);
   assert.ok(fromKids.length === 1 || joined);
 });
+
+// A main road running east with a side road that ends on it half way along, 0.4 m short like the tiles do.
+const tJunction = () => {
+  const gap = 0.4 / 111320;
+  const net = buildNetwork([
+    road(-0.1, -0.09, { oneway: 1, cls: "tertiary" }),
+    north(-0.095, lat - 0.002, lat - gap),
+  ]);
+  const main = net.roads.find((r) => r.cls === "tertiary")!;
+  const side = net.roads.find((r) => r !== main)!;
+  const entry = refsAt(net, side.xs[side.xs.length - 1], side.ys[side.ys.length - 1]).find((r) => r.road === main)!;
+  return { net, main, side, entry: main.cum[entry.i] };
+};
+const place = (car: Car, road: Car["road"], s: number, v: number) =>
+  Object.assign(car, { road, s, dir: 1 as const, lane: 1 as const, v, speedFactor: 1, len: 4.3, next: undefined, prev: undefined, wait: 0 });
+
+test("a car joining from a side road waits for traffic on the main road, then goes", () => {
+  const { net, main, side, entry } = tJunction();
+  const t = new Traffic(seeded());
+  t.setNetwork(net, region);
+  const [waiter, passer] = t.cars;
+  keepOnly(t, waiter, passer);
+  // The main road car is 30 m short of the junction at 13 m/s: well inside the 2.5 s the side road car wants.
+  place(waiter, side, side.length - 4, 0);
+  place(passer, main, entry - 30, 13);
+  let waited = 0;
+  let joined = false;
+  for (let i = 0; i < 600 && !joined; i++) {
+    t.step(0.05);
+    waited = Math.max(waited, waiter.wait);
+    if (waiter.road === main) {
+      joined = true;
+      assert.ok(passer.s > entry, "the main road car went through first");
+      assert.ok(passer.s - waiter.s > (passer.len + waiter.len) / 2, "and is clear of the car that pulled out");
+    } else {
+      assert.ok(passer.s < entry + passer.len || passer.road !== main || waiter.s < side.length, "waiting at the line");
+    }
+  }
+  assert.ok(joined, "got out in the end");
+});
+
+test("the main road car is not slowed by a side road car that is waiting to join", () => {
+  const { net, main, side, entry } = tJunction();
+  const t = new Traffic(seeded());
+  t.setNetwork(net, region);
+  const [waiter, passer] = t.cars;
+  keepOnly(t, waiter, passer);
+  place(waiter, side, side.length - 4, 0);
+  place(passer, main, entry - 30, 13);
+  for (let i = 0; i < 60; i++) {
+    t.step(0.05);
+    assert.ok(passer.v > 12, `main road car slowed to ${passer.v.toFixed(1)} m/s`);
+  }
+  assert.equal(waiter.road, side, "still waiting while the main road car passes");
+});
+
+test("after MAX_WAIT_S a side road car takes a smaller gap, so a steady stream cannot lock it out for good", () => {
+  const { net, main, side, entry } = tJunction();
+  const t = new Traffic(seeded());
+  t.setNetwork(net, region);
+  const waiter = t.cars[0];
+  // A stream of cars, copies of one car with their own ids.
+  const stream = Array.from({ length: 10 }, (_, k) => ({ ...waiter, id: 1000 + k }));
+  keepOnly(t, waiter, ...stream);
+  place(waiter, side, side.length - 25, 5);
+  // Cars 30 m apart at 13 m/s: closer than the 2.5 s gap a polite car wants, but a long way from touching.
+  stream.forEach((c, k) => place(c, main, entry - 25 - 30 * k, 13));
+  const last = stream[stream.length - 1];
+  let maxWait = 0;
+  let joinedAt = -1;
+  for (let i = 0; i < 1200 && joinedAt < 0; i++) {
+    t.step(0.05);
+    maxWait = Math.max(maxWait, waiter.wait);
+    if (waiter.road === main) joinedAt = i * 0.05;
+  }
+  assert.ok(joinedAt > 0, "got out in the end");
+  assert.ok(maxWait > 8, `gave way for ${maxWait.toFixed(1)} s first (MAX_WAIT_S is 8)`);
+  assert.ok(last.road !== main || last.s < entry, "joined while the stream was still passing, in a smaller gap");
+  // Nobody drives through it afterwards: the stream stays behind it, braking, until it has pulled away.
+  for (let i = 0; i < 400; i++) {
+    t.step(0.05);
+    for (const c of stream) {
+      if (c.road === main && waiter.road === main && c.s < entry + 1) assert.ok(c.s < waiter.s, `car ${c.id} went through the one that pulled out`);
+    }
+  }
+  assert.ok(waiter.road !== main || waiter.s > entry + 30, "and it drove away");
+});
+
+test("two roads merging into one take turns without overlapping", () => {
+  // West road and south road both end at the same point; one road carries on east from it.
+  const net = buildNetwork([
+    road(-0.1, -0.095, { oneway: 1 }),
+    north(-0.095, lat - 0.003, lat),
+    road(-0.095, -0.09, { oneway: 1 }),
+  ]);
+  const t = new Traffic(seeded());
+  t.setNetwork(net, region);
+  const westRoad = net.roads.find((r) => r.xs[0] < mercX(-0.0975) && r.ys[0] === mercY(lat) && r.oneway === 1 && r.xs[r.xs.length - 1] > r.xs[0])!;
+  const southRoad = net.roads.find((r) => r.ys[0] > mercY(lat))!;
+  const onward = net.roads.find((r) => r !== westRoad && r !== southRoad)!;
+  const cars = Array.from({ length: 8 }, (_, k) => ({ ...t.cars[0], id: 2000 + k }));
+  keepOnly(t, ...cars);
+  // Cars at 15 m spacing on each approach, the south ones 7.5 m behind: they should come in one by one.
+  const west = cars.slice(0, 4);
+  const south = cars.slice(4);
+  west.forEach((c, k) => place(c, westRoad, westRoad.length - 20 - 15 * k, 8));
+  south.forEach((c, k) => place(c, southRoad, southRoad.length - 27.5 - 15 * k, 8));
+  const order: string[] = [];
+  const seen = new Set<Car>();
+  for (let i = 0; i < 1200; i++) {
+    t.step(0.05);
+    for (const c of cars) {
+      if (c.road === onward && !seen.has(c)) {
+        seen.add(c);
+        order.push(west.includes(c) ? "W" : "S");
+      }
+    }
+    for (const a of cars) {
+      for (const b of cars) {
+        // Cars bunching up at the far dead end are not what this is about.
+        if (a === b || a.road !== b.road || a.key !== b.key || a.s > a.road.length - 15) continue;
+        assert.ok(Math.abs(a.s - b.s) > (a.len + b.len) / 2, `cars ${a.id} and ${b.id} overlap at step ${i}`);
+      }
+    }
+  }
+  assert.equal(order.length, 8, "every car got through");
+  assert.equal(order.join(""), "WSWSWSWS", "the two lanes alternate");
+});
