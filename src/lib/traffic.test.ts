@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildNetwork, buildTileRoads, clipToRect, joinTiles, mercX, mercY, refsAt, type RoadFeature } from "./trafficNetwork.ts";
 import {
+  BRAKE_OFF_MS2,
+  BRAKE_ON_MS2,
+  brakeOn,
   carPose,
+  easeBrake,
+  lampLevels,
   laneOffset,
   pickKind,
   Traffic,
@@ -474,4 +479,91 @@ test("a long vehicle waits for room before it pulls out at a dead end turn, usin
   Object.assign(other, { kind: "hatchback", len: VEHICLES.hatchback.length, dir: -1, next: undefined, prev: undefined, v: 0, lane: 1, s: bus.s - 7, speedFactor: 0.0001 });
   for (let i = 0; i < 80; i++) t.step(0.05);
   assert.equal(bus.dir, 1, "a 10 m bus does not turn round into a car 7 m away");
+});
+
+test("brakeOn has hysteresis: hard braking lights it, a light touch keeps it, easing off lets it go", () => {
+  assert.equal(brakeOn(false, -BRAKE_ON_MS2 - 0.1, 10), true);
+  assert.equal(brakeOn(false, -(BRAKE_ON_MS2 + BRAKE_OFF_MS2) / 2, 10), false); // between the two: stays off
+  assert.equal(brakeOn(true, -(BRAKE_ON_MS2 + BRAKE_OFF_MS2) / 2, 10), true); // ...and stays on
+  assert.equal(brakeOn(true, -BRAKE_OFF_MS2 + 0.05, 10), false);
+  assert.equal(brakeOn(true, 1, 10), false); // speeding up
+  assert.equal(brakeOn(false, 0, 10), false); // cruising
+  // Acceleration wobbling around the thresholds does not flicker the light.
+  let on = false;
+  let flips = 0;
+  for (const acc of [-1.0, -0.5, -0.8, -0.4, -0.7, -0.3, -0.6, -0.5, -0.9]) {
+    const next = brakeOn(on, acc, 10);
+    if (next !== on) flips++;
+    on = next;
+  }
+  assert.equal(flips, 1);
+});
+
+test("a stopped vehicle holds its brake lights until it pulls away", () => {
+  assert.equal(brakeOn(false, 0, 0), true); // held at a queue or junction
+  assert.equal(brakeOn(true, 0, 0), true);
+  assert.equal(brakeOn(true, 1.2, 0.1), false); // pulling away
+});
+
+test("easeBrake rises almost at once, fades more slowly, and stays within 0..1", () => {
+  assert.ok(easeBrake(0, true, 0.05) >= 0.5);
+  assert.equal(easeBrake(0.9, true, 0.5), 1);
+  const faded = easeBrake(1, false, 0.05);
+  assert.ok(faded < 1 && faded > 0.5, "fades over several frames");
+  assert.equal(easeBrake(0.1, false, 1), 0);
+  assert.equal(easeBrake(0.3, false, 0), 0.3);
+});
+
+test("lamps are off in daylight, on at night, tail lights dimmer than headlights, and rise smoothly with the night", () => {
+  assert.deepEqual(lampLevels(0), { head: 0, tail: 0 });
+  assert.equal(lampLevels(1).head, 1);
+  const last = { head: 0, tail: 0 };
+  let prev = lampLevels(0, last).head;
+  for (let n = 0.01; n <= 1.0001; n += 0.01) {
+    const { head, tail } = lampLevels(n, last);
+    assert.ok(head >= prev - 1e-12, "never dims as it gets darker");
+    assert.ok(tail <= head);
+    assert.ok(head - prev < 0.1, "no jump");
+    prev = head;
+  }
+  const out = { head: -1, tail: -1 };
+  assert.equal(lampLevels(0.5, out), out); // fills the object it is given
+  assert.ok(out.head > 0.9, "on well before it is fully dark");
+});
+
+test("a vehicle lights its brakes as it slows for a stopped one, and not while cruising", () => {
+  const net = buildNetwork([road(-0.1, -0.09, { oneway: 1, cls: "tertiary" })]);
+  const t = new Traffic(seeded());
+  t.setNetwork(net, region);
+  const [lead, back] = t.cars;
+  keepOnly(t, lead, back);
+  lead.s = 400;
+  lead.v = 0;
+  lead.speedFactor = 0.01; // sits still
+  back.s = 100;
+  back.v = 12;
+  back.speedFactor = 1;
+  let cruised = true;
+  let sawBrake = false;
+  let stopped = false;
+  for (let i = 0; i < 1200; i++) {
+    lead.v = 0;
+    t.step(0.05);
+    if (i < 5 && back.braking) cruised = false; // far from the queue: no brake
+    if (back.braking && back.v > 1) sawBrake = true;
+    if (back.v < 0.3) {
+      stopped = true;
+      break;
+    }
+  }
+  assert.ok(cruised, "no brake lights while cruising");
+  assert.ok(sawBrake, "brake lights came on while slowing");
+  assert.ok(stopped);
+  for (let i = 0; i < 10; i++) t.step(0.05);
+  assert.equal(back.braking, true, "and stay on while it waits");
+  assert.ok(back.brake > 0.99);
+  // The queue clears: the follower pulls away and lets go of the brake.
+  lead.speedFactor = 1.1;
+  for (let i = 0; i < 400 && back.braking; i++) t.step(0.05);
+  assert.equal(back.braking, false);
 });
