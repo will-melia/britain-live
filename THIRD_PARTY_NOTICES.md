@@ -39,6 +39,10 @@ Licences checked 2026-12-15. One row is added per feed as its layer is built.
 | NaPTAN, Department for Transport (rail station positions, bundled in `src/data/rail-stations.json`) | OGL v3.0 | Contains public sector information licensed under the Open Government Licence v3.0 (NaPTAN, Department for Transport). | bundled file, no runtime calls | Yes with attribution |
 | NOAA NCEI ETOPO 2022 (seabed depth, baked into `public/ocean-depth.png` by `scripts/bake-ocean-depth.py`) | US government work, public domain | None required. Citation: NOAA National Centers for Environmental Information, 2022: ETOPO 2022 15 Arc-Second Global Relief Model, doi.org/10.25921/fd45-gt74. Not for navigation. | bundled file, no runtime calls | Yes |
 
-| Open Waters AIS (ship positions; AISHub, volunteer receivers, BarentsWatch; AISStream records are dropped) | Per source: volunteer database ODbL 1.0; BarentsWatch NLOD 2.0; AISHub terms | Open Waters AIS (openwaters.io/ais). Data: AISHub contributors (aishub.net). BarentsWatch, Norwegian Coastal Administration. | 60 s cache, two calls | No: anonymous access is non-commercial. A paid plan is needed before ads or charging |
+| Open Waters AIS (ship positions; AISHub, volunteer receivers, BarentsWatch; AISStream records are dropped) | Per source: volunteer database ODbL 1.0; BarentsWatch NLOD 2.0; AISHub terms | Open Waters AIS (openwaters.io/ais). Data: AISHub contributors (aishub.net). BarentsWatch, Norwegian Coastal Administration. | 60 s cache, two calls | No: the free personal token is non-commercial (no ads, no payments, no paid features). A paid plan is needed before any of those. AISHub positions are shown on the map only, never offered as a feed (`/api/ships` serves only this site's own page) |
+
+| h5wasm (reads the Met Office radar HDF5 files) | NIST licence (free to use, copy and modify; keep the notice; acknowledge NIST as the source) | Software developed by the National Institute of Standards and Technology (NIST); shown on /licences | runtime library | Yes |
+
+The public version of this table is the page `/licences` (`src/app/licences/page.tsx`), linked from the footer. Keep the two in step.
 
 Pending: planes (provider under review), Carbon Intensity API, Elexon BMRS.

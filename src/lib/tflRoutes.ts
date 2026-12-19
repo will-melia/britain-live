@@ -1,5 +1,5 @@
 import "server-only";
-import { TFL } from "./feeds";
+import { TFL, tflUrl } from "./feeds";
 import type { LineRoute } from "./trainPlaces";
 
 // Station order and coordinates for each line. Reference data: one call per line per day.
@@ -12,7 +12,7 @@ type Sequence = {
 };
 
 async function fetchRoute(lineId: string): Promise<LineRoute> {
-  const res = await fetch(`${TFL.baseUrl}/Line/${encodeURIComponent(lineId)}/Route/Sequence/all`, {
+  const res = await fetch(tflUrl(`/Line/${encodeURIComponent(lineId)}/Route/Sequence/all`), {
     signal: AbortSignal.timeout(TFL.timeoutMs),
     cache: "no-store",
   });

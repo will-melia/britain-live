@@ -1,3 +1,4 @@
+import Link from "next/link";
 import MainServerMarker from "@/components/MainServerMarker";
 import MapLoader from "@/components/MapLoader";
 import TrainLog from "@/components/TrainLog";
@@ -17,7 +18,11 @@ export default function Home() {
         <MapLoader />
       </div>
       <footer className="px-4 py-2 text-xs text-neutral-400">
-        Data feeds and licences are listed in THIRD_PARTY_NOTICES.md. Licences checked {LICENCE_CHECKED}.
+        Free, non-commercial, not for navigation or safety. Not affiliated with any data provider.{" "}
+        <Link className="underline" href="/licences">
+          Data sources and licences
+        </Link>
+        . Checked {LICENCE_CHECKED}.
       </footer>
     </main>
   );
