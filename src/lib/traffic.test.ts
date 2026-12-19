@@ -240,3 +240,20 @@ test("once the view is full, new cars only appear where the layer allows (off sc
   t.maintain(region, () => true);
   assert.ok(t.cars.length > left, "topped up where allowed");
 });
+
+test("a cell built from the smaller tiles that make it up has the same roads as one built from a bigger tile", () => {
+  const cell = tileOf(-0.1, lat);
+  const n = 2 ** Z;
+  // A road straight across the cell, from edge to edge.
+  const coords: [number, number][] = [[(cell.x - 0.5) / n * 360 - 180, lat], [(cell.x + 1.5) / n * 360 - 180, lat]];
+  const line = (tile: typeof cell): RoadFeature => ({ cls: "minor", oneway: 0, ramp: 0, coords, tile });
+  const fromParent = buildTileRoads(cell, [line({ z: Z - 1, x: cell.x >> 1, y: cell.y >> 1 })]);
+  const kids = [0, 1].flatMap((dx) => [0, 1].map((dy) => line({ z: Z + 1, x: cell.x * 2 + dx, y: cell.y * 2 + dy })));
+  const fromKids = buildTileRoads(cell, kids);
+  const len = (roads: typeof fromParent) => roads.reduce((a, r) => a + r.length, 0);
+  assert.ok(Math.abs(len(fromParent) - len(fromKids)) < 0.01, `${len(fromParent)} vs ${len(fromKids)}`);
+  // The pieces from the two halves meet, so a car can drive straight through.
+  const net = joinTiles([fromKids]);
+  const joined = [...net.nodes.values()].some((refs) => new Set(refs.map((r) => r.road)).size === 2);
+  assert.ok(fromKids.length === 1 || joined);
+});

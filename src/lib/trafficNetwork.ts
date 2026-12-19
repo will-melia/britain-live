@@ -254,7 +254,9 @@ function joinLooseEnds(lines: Line[], perM: number) {
 
 let nextRoadN = 1;
 
-// The roads of one tile: clipped to the tile, junctions repaired. Built once per tile and kept.
+// The roads of one tile (a "cell"): clipped to it, junctions repaired. Built once per cell and kept. The
+// features may come from the cell's own map tile, from a bigger tile it lies in, or from several smaller ones
+// that make it up: each feature is clipped to its own tile as well, since tiles carry a margin beyond their edge.
 export function buildTileRoads(tile: TileId, features: RoadFeature[]): Road[] {
   const rect = tileRect(tile);
   const key = tileKey(tile);
@@ -263,7 +265,15 @@ export function buildTileRoads(tile: TileId, features: RoadFeature[]): Road[] {
     const s = spec(f);
     const raw = f.xy ?? f.coords.map(([lon, lat]): Pt => [mercX(lon), mercY(lat)]);
     if (!s || raw.length < 2) continue;
-    for (const pts of clipToRect(raw, rect)) lines.push({ pts, f, s });
+    const own = tileRect(f.tile);
+    const clip = {
+      x0: Math.max(rect.x0, own.x0),
+      x1: Math.min(rect.x1, own.x1),
+      y0: Math.max(rect.y0, own.y0),
+      y1: Math.min(rect.y1, own.y1),
+    };
+    if (clip.x0 >= clip.x1 || clip.y0 >= clip.y1) continue;
+    for (const pts of clipToRect(raw, clip)) lines.push({ pts, f, s });
   }
   const perM = unitsPerMetre((rect.y0 + rect.y1) / 2);
   joinLooseEnds(lines, perM);

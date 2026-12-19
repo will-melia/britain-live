@@ -21,10 +21,15 @@ export const TRAFFIC_MIN_ZOOM = 16;
 const SOURCE = "openmaptiles";
 const SOURCE_LAYER = "transportation";
 const M_PER_PX_Z0 = 78271.517;
-const CHECK_MS = 250; // how often to look at which tiles the view needs
+const CHECK_MS = 250; // how often to look at which road cells the view needs
 const MAINTAIN_MS = 600; // how often to drop far cars and top up the rest
-const QUERY_MS = 300; // at most this often, read newly loaded road tiles
-const KEEP_TILES = 40; // road tiles kept in memory once built
+// Roads are kept in cells of this tile zoom (about 380 m across in Britain), whatever zoom the map's own
+// tiles are loaded at. Every map tile is cut from the same z14 data, so a cell's roads never change.
+const CELL_Z = 16;
+const MAX_SOURCE_Z = 22; // deepest map tile looked for when piecing a cell together from smaller ones
+const BUILD_MS = 4; // time per frame for building new cells
+const KEEP_CELLS = 400; // cells kept in memory once built
+const KEEP_DECODED = 60; // read map tiles kept between frames while cells are built
 const TARGET_FPS = 60; // the cars' frame rate cap, on displays faster than this
 const HEIGHT_EVERY = 20; // frames between ground-height lookups for each car
 const CAR_WIDTH_M = 1.8;
@@ -60,6 +65,8 @@ function carGeometry(): THREE.BufferGeometry {
 // if a MapLibre update moves them, the public querySourceFeatures is used instead.
 type TileLike = {
   tileID?: { canonical?: TileId };
+  hasData?: () => boolean;
+  latestFeatureIndex?: { rawTileData?: unknown };
   querySourceFeatures?: (out: maplibregl.GeoJSONFeature[], params: object) => void;
 };
 type Internals = {
@@ -118,15 +125,13 @@ export function createTrafficLayer(): TrafficLayer {
   const traffic = new Traffic();
   let mesh: THREE.InstancedMesh;
   let removed = false;
-  let maxZoom = 14;
 
-  // Road tiles: built once, kept (the data in a tile never changes).
-  const tileRoads = new Map<string, { roads: Road[]; used: number }>();
-  const unread = new Map<string, RoadFeature[]>(); // read from the map, not yet built
-  let wanted: TileId[] = [];
+  // Road cells: built once, kept (what a cell holds never changes, whichever map tiles it was read from).
+  const cellRoads = new Map<string, { roads: Road[]; used: number }>();
+  const decoded = new Map<string, RoadFeature[]>(); // a map tile's road lines, read while building cells
   let netKey = "";
   let tilesArrived = true;
-  let lastQuery = -Infinity;
+  let waitingCells = false; // some cells near the view are not built yet
   let lastCheck = -Infinity;
   let lastMaintain = -Infinity;
   let region = { x: 0, y: 0, radiusM: 0 };
@@ -173,18 +178,23 @@ export function createTrafficLayer(): TrafficLayer {
     return { x: c.x, y: c.y, radiusM, perM: c.meterInMercatorCoordinateUnits() };
   }
 
-  // The road tiles (at the source's most detailed zoom) that the region touches.
-  function tilesFor(r: { x: number; y: number; radiusM: number; perM: number }): TileId[] {
-    const n = 2 ** maxZoom;
+  // The road cells the region touches.
+  function cellsFor(r: { x: number; y: number; radiusM: number; perM: number }): TileId[] {
+    const n = 2 ** CELL_Z;
     const d = r.radiusM * 1.3 * r.perM;
     const out: TileId[] = [];
     for (let x = Math.floor((r.x - d) * n); x <= Math.floor((r.x + d) * n); x++)
-      for (let y = Math.floor((r.y - d) * n); y <= Math.floor((r.y + d) * n); y++) out.push({ z: maxZoom, x, y });
-    return out;
+      for (let y = Math.floor((r.y - d) * n); y <= Math.floor((r.y + d) * n); y++) out.push({ z: CELL_Z, x, y });
+    // Nearest first, so the middle of the view fills first.
+    const mid = (t: TileId) => Math.hypot((t.x + 0.5) / n - r.x, (t.y + 0.5) / n - r.y);
+    return out.sort((p, q) => mid(p) - mid(q));
   }
 
-  // Reads loaded map tiles that are wanted but not yet built. One tile at a time where MapLibre allows it.
-  function readTiles(missing: Set<string>) {
+  // The map tiles MapLibre has loaded for the roads, by tile key, each with a way to read its road lines.
+  // MapLibre cuts its most detailed tiles (z14 on OpenFreeMap) into smaller ones near the camera, so these are
+  // of mixed zooms. Reads one tile at a time where MapLibre allows it; else every tile through the public query.
+  function loadedTiles(): Map<string, () => RoadFeature[]> {
+    const out = new Map<string, () => RoadFeature[]>();
     const internals = (map as unknown as Internals).style;
     const manager = internals?.tileManagers?.[SOURCE];
     const params = {
@@ -196,80 +206,121 @@ export function createTrafficLayer(): TrafficLayer {
     if (manager?.getRenderableIds && manager.getTileByID && params.worldCoordinateHelper) {
       for (const id of manager.getRenderableIds()) {
         const tile = manager.getTileByID(id);
-        const t = tile?.tileID?.canonical;
-        if (!tile?.querySourceFeatures || !t) continue;
-        const key = tileKey(t);
-        if (!missing.has(key) || unread.has(key)) continue;
-        const found: maplibregl.GeoJSONFeature[] = [];
-        tile.querySourceFeatures(found, params);
-        unread.set(key, toRoadFeatures(found, { z: t.z, x: t.x, y: t.y }));
-        missing.delete(key);
+        const c = tile?.tileID?.canonical;
+        // Only tiles with their data in: a cell built from an empty one would stay empty.
+        if (!tile?.querySourceFeatures || !c || tile.hasData?.() === false || !tile.latestFeatureIndex?.rawTileData) continue;
+        const t = { z: c.z, x: c.x, y: c.y };
+        out.set(tileKey(t), () => {
+          const found: maplibregl.GeoJSONFeature[] = [];
+          tile.querySourceFeatures!(found, params);
+          return toRoadFeatures(found, t);
+        });
       }
-      return;
+      return out;
     }
-    // Public route: every loaded tile at once. Only the wanted ones are decoded.
     const byTile = new Map<string, { tile: TileId; list: maplibregl.GeoJSONFeature[] }>();
     for (const f of map.querySourceFeatures(SOURCE, { sourceLayer: SOURCE_LAYER, filter: ROAD_FILTER })) {
       const t = { z: f._z, x: f._x, y: f._y } as TileId;
       const key = tileKey(t);
-      if (!missing.has(key) || unread.has(key)) continue;
       const entry = byTile.get(key);
       if (entry) entry.list.push(f);
       else byTile.set(key, { tile: t, list: [f] });
     }
-    for (const [key, { tile, list }] of byTile) unread.set(key, toRoadFeatures(list, tile));
+    for (const [key, { tile, list }] of byTile) out.set(key, () => toRoadFeatures(list, tile));
+    return out;
   }
 
-  // Keeps the network in step with the view: reads and builds new tiles (at most one build a frame, so a
-  // busy tile never stalls a frame for long) and swaps the network only when its set of tiles changed.
-  // Returns true while there is still work that needs another frame.
+  // The loaded map tiles that together cover a cell: the cell's own tile, a bigger one it lies in, or a full
+  // set of smaller ones. Null if the cell is not fully loaded yet.
+  function sourcesFor(cell: TileId, loaded: Map<string, unknown>): TileId[] | null {
+    for (let z = cell.z; z >= 0; z--) {
+      const up = { z, x: cell.x >> (cell.z - z), y: cell.y >> (cell.z - z) };
+      if (loaded.has(tileKey(up))) return [up];
+    }
+    const down = (t: TileId): TileId[] | null => {
+      if (loaded.has(tileKey(t))) return [t];
+      if (t.z >= MAX_SOURCE_Z) return null;
+      const out: TileId[] = [];
+      for (const [dx, dy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+        const got = down({ z: t.z + 1, x: t.x * 2 + dx, y: t.y * 2 + dy });
+        if (!got) return null;
+        out.push(...got);
+      }
+      return out;
+    };
+    const out: TileId[] = [];
+    for (const [dx, dy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+      const got = down({ z: cell.z + 1, x: cell.x * 2 + dx, y: cell.y * 2 + dy });
+      if (!got) return null;
+      out.push(...got);
+    }
+    return out;
+  }
+
+  // Builds missing cells from the loaded tiles, for at most BUILD_MS a frame so a busy area never stalls one.
+  // Returns true if some cells could still be built next frame.
+  function buildCells(missing: TileId[], start: number): boolean {
+    const loaded = loadedTiles();
+    let blocked = false;
+    for (const cell of missing) {
+      if (performance.now() - start > BUILD_MS) return true;
+      const sources = sourcesFor(cell, loaded);
+      if (!sources) {
+        blocked = true;
+        continue;
+      }
+      const features: RoadFeature[] = [];
+      for (const t of sources) {
+        const key = tileKey(t);
+        let list = decoded.get(key);
+        if (!list) {
+          list = loaded.get(key)!();
+          decoded.set(key, list);
+        }
+        for (const f of list) features.push(f);
+      }
+      cellRoads.set(tileKey(cell), { roads: buildTileRoads(cell, features), used: start });
+    }
+    // Read tiles are only needed while their cells are built; a later load brings them back.
+    if (decoded.size > KEEP_DECODED) decoded.clear();
+    if (blocked) tilesArrived = false; // wait for more tiles to load
+    return false;
+  }
+
+  // Keeps the network in step with the view: builds new cells and swaps the network only when the set of
+  // cells around the view changed. Returns true while there is still work that needs another frame.
   function updateNetwork(now: number): boolean {
-    if (now - lastCheck < CHECK_MS && !unread.size) return false;
+    if (now - lastCheck < CHECK_MS) return tilesArrived && waitingCells;
     lastCheck = now;
-    // OpenFreeMap's road tiles stop at zoom 14: at street level, every tile near the view is one of those.
-    const src = map.getSource(SOURCE) as unknown as { maxzoom?: number } | undefined;
-    if (src?.maxzoom) maxZoom = src.maxzoom;
     const r = viewRegion();
     region = { x: r.x, y: r.y, radiusM: r.radiusM };
-    wanted = tilesFor(r);
+    const cells = cellsFor(r);
+    const missing = cells.filter((c) => !cellRoads.has(tileKey(c)));
+    waitingCells = missing.length > 0;
+    let more = false;
+    if (missing.length && tilesArrived) more = buildCells(missing, performance.now());
 
-    const missing = new Set<string>();
-    for (const t of wanted) if (!tileRoads.has(tileKey(t))) missing.add(tileKey(t));
-    let waiting = false;
-    if (missing.size && tilesArrived) {
-      if (now - lastQuery > QUERY_MS) {
-        lastQuery = now;
-        tilesArrived = false;
-        readTiles(missing);
-      } else waiting = true; // read them shortly
-    }
-    for (const [key, features] of unread) {
-      unread.delete(key);
-      if (tileRoads.has(key)) continue;
-      tileRoads.set(key, { roads: buildTileRoads(features[0]?.tile ?? parseKey(key), features), used: now });
-      break;
-    }
-
-    const have = wanted.map(tileKey).filter((k) => tileRoads.has(k));
-    for (const k of have) tileRoads.get(k)!.used = now;
-    const key = have.join(",");
+    const have = cells.map(tileKey).filter((k) => cellRoads.has(k));
+    for (const k of have) cellRoads.get(k)!.used = now;
+    const key = have.sort().join(",");
     if (key !== netKey) {
       netKey = key;
-      traffic.setNetwork(joinTiles(have.map((k) => tileRoads.get(k)!.roads)));
+      traffic.setNetwork(joinTiles(have.map((k) => cellRoads.get(k)!.roads)));
       lastMaintain = -Infinity;
-      forgetOldTiles(new Set(have));
+      forgetOldCells(new Set(have));
     }
     if (now - lastMaintain > MAINTAIN_MS) {
       lastMaintain = now;
       traffic.maintain(region, offScreen);
     }
-    return waiting || unread.size > 0;
+    if (more) lastCheck = -Infinity; // carry on next frame
+    return more;
   }
 
-  function forgetOldTiles(keep: Set<string>) {
-    if (tileRoads.size <= KEEP_TILES) return;
-    const old = [...tileRoads.entries()].filter(([k]) => !keep.has(k)).sort((a, b) => a[1].used - b[1].used);
-    for (const [k] of old.slice(0, tileRoads.size - KEEP_TILES)) tileRoads.delete(k);
+  function forgetOldCells(keep: Set<string>) {
+    if (cellRoads.size <= KEEP_CELLS) return;
+    const old = [...cellRoads.entries()].filter(([k]) => !keep.has(k)).sort((a, b) => a[1].used - b[1].used);
+    for (const [k] of old.slice(0, cellRoads.size - KEEP_CELLS)) cellRoads.delete(k);
   }
 
   function onSourceData(e: maplibregl.MapSourceDataEvent) {
@@ -379,14 +430,9 @@ export function createTrafficLayer(): TrafficLayer {
 
       // Keep the cars moving. Nothing to animate: no extra frames (map moves and tile loads still draw).
       if (n > 0) askForFrame();
-      else if (busy && !removed) setTimeout(() => !removed && map.triggerRepaint(), CHECK_MS + 30);
+      else if (busy && !removed) map.triggerRepaint();
     },
 
     carCount: () => shown,
   };
-}
-
-function parseKey(key: string): TileId {
-  const [z, x, y] = key.split("/").map(Number);
-  return { z, x, y };
 }
