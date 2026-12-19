@@ -1,6 +1,5 @@
 import * as maplibregl from "maplibre-gl";
 import * as THREE from "three";
-import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import {
   buildTileRoads,
   joinTiles,
@@ -12,7 +11,8 @@ import {
   type Road,
   type TileId,
 } from "@/lib/trafficNetwork";
-import { carPose, CAR_LENGTH_M, MAX_CARS, Traffic, type Pose } from "@/lib/trafficSim";
+import { carPose, MAX_CARS, Traffic, VEHICLES, VEHICLE_KINDS, type Pose, type VehicleKind } from "@/lib/trafficSim";
+import { buildVehicleModel, VEHICLE_COLOURS } from "./trafficVehicleModels";
 
 export const TRAFFIC_LAYER = "traffic-3d";
 // Below this zoom cars would be a few pixels long, so none are simulated or drawn.
@@ -32,34 +32,8 @@ const KEEP_CELLS = 400; // cells kept in memory once built
 const KEEP_DECODED = 60; // read map tiles kept between frames while cells are built
 const TARGET_FPS = 60; // the cars' frame rate cap, on displays faster than this
 const HEIGHT_EVERY = 20; // frames between ground-height lookups for each car
-const CAR_WIDTH_M = 1.8;
-
-const PALETTE = ["#f2f2f0", "#1c1d20", "#9ea3a8", "#5b6068", "#2f5d9e", "#a82a2a", "#3f7a4f", "#c9a23a"].map(
-  (hex) => new THREE.Color(hex),
-);
 
 const ROAD_FILTER: maplibregl.FilterSpecification = ["match", ["get", "class"], ROAD_CLASSES, true, false];
-
-// A car built from boxes, 4.3 m long, nose towards +Z, wheels on y=0. Vertex colours give body, glass and
-// tyres; the per-car tint multiplies them.
-function carGeometry(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  const add = (g: THREE.BufferGeometry, hex: string, x: number, y: number, z: number) => {
-    g.translate(x, y, z);
-    const c = new THREE.Color(hex);
-    const n = g.attributes.position.count;
-    const colours = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) c.toArray(colours, i * 3);
-    g.setAttribute("color", new THREE.BufferAttribute(colours, 3));
-    parts.push(g);
-  };
-  add(new THREE.BoxGeometry(CAR_WIDTH_M, 0.62, CAR_LENGTH_M), "#ffffff", 0, 0.53, 0);
-  add(new THREE.BoxGeometry(1.6, 0.5, 2.3), "#ffffff", 0, 1.09, -0.2);
-  add(new THREE.BoxGeometry(1.64, 0.26, 2.0), "#27303a", 0, 1.12, -0.2);
-  for (const x of [-0.85, 0.85])
-    for (const z of [-1.35, 1.35]) add(new THREE.CylinderGeometry(0.32, 0.32, 0.22, 10).rotateZ(Math.PI / 2), "#111111", x, 0.32, z);
-  return mergeGeometries(parts);
-}
 
 // The few MapLibre internals used to read one tile's roads instead of every loaded tile's. All optional:
 // if a MapLibre update moves them, the public querySourceFeatures is used instead.
@@ -123,7 +97,11 @@ export function createTrafficLayer(): TrafficLayer {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera();
   const traffic = new Traffic();
-  let mesh: THREE.InstancedMesh;
+  // One InstancedMesh per vehicle kind: six draw calls at most, however many vehicles there are.
+  type Slot = { kind: VehicleKind; mesh: THREE.InstancedMesh; count: number };
+  const slots: Slot[] = [];
+  const slotOf = {} as Record<VehicleKind, Slot>;
+  let material: THREE.MeshStandardMaterial | null = null;
   let removed = false;
 
   // Road cells: built once, kept (what a cell holds never changes, whichever map tiles it was read from).
@@ -355,15 +333,18 @@ export function createTrafficLayer(): TrafficLayer {
       map = m;
       renderer = new THREE.WebGLRenderer({ canvas: m.getCanvas(), context: gl, antialias: true });
       renderer.autoClear = false;
-      mesh = new THREE.InstancedMesh(
-        carGeometry(),
-        new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.2 }),
-        MAX_CARS,
-      );
-      mesh.frustumCulled = false;
-      mesh.setColorAt(0, PALETTE[0]); // allocates the colour buffer before the first draw
-      mesh.count = 0;
-      scene.add(mesh);
+      material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.2 });
+      for (const kind of VEHICLE_KINDS) {
+        const mesh = new THREE.InstancedMesh(buildVehicleModel(kind).geometry, material, MAX_CARS);
+        mesh.frustumCulled = false;
+        mesh.setColorAt(0, VEHICLE_COLOURS[kind][0]); // allocates the colour buffer before the first draw
+        mesh.count = 0;
+        mesh.visible = false;
+        scene.add(mesh);
+        const slot = { kind, mesh, count: 0 };
+        slots.push(slot);
+        slotOf[kind] = slot;
+      }
       m.on("sourcedata", onSourceData);
     },
 
@@ -371,8 +352,8 @@ export function createTrafficLayer(): TrafficLayer {
       removed = true;
       if (raf) cancelAnimationFrame(raf);
       m.off("sourcedata", onSourceData);
-      mesh.geometry.dispose();
-      (mesh.material as THREE.Material).dispose();
+      for (const slot of slots) slot.mesh.geometry.dispose();
+      material?.dispose();
       renderer.dispose();
     },
 
@@ -400,6 +381,7 @@ export function createTrafficLayer(): TrafficLayer {
       camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
       haveView = true;
 
+      for (const slot of slots) slot.count = 0;
       let n = 0;
       for (const car of traffic.cars) {
         if (n >= MAX_CARS) break;
@@ -410,20 +392,27 @@ export function createTrafficLayer(): TrafficLayer {
           if (h != null) car.h = car.h === undefined ? h : car.h + (h - car.h) * 0.5;
         }
         const perM = car.road.perM;
-        const lengthScale = car.len / CAR_LENGTH_M;
+        const slot = slotOf[car.kind];
+        const lengthScale = car.len / VEHICLES[car.kind].length;
         // Model axes in Mercator space (x east, y south, z up): side, up, nose.
         colX.set(-pose.fy * perM, pose.fx * perM, 0);
         colY.set(0, 0, perM);
         colZ.set(pose.fx * perM * lengthScale, pose.fy * perM * lengthScale, 0);
         basis.makeBasis(colX, colY, colZ).setPosition(pose.x - origin.x, pose.y - origin.y, ((car.h ?? 0) + 0.12) * perM);
-        mesh.setMatrixAt(n, basis);
-        mesh.setColorAt(n, PALETTE[car.colour % PALETTE.length]);
+        const palette = VEHICLE_COLOURS[car.kind];
+        slot.mesh.setMatrixAt(slot.count, basis);
+        slot.mesh.setColorAt(slot.count, palette[car.colour % palette.length]);
+        slot.count++;
         n++;
       }
-      mesh.count = n;
       shown = n;
-      mesh.instanceMatrix.needsUpdate = true;
-      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      for (const { mesh, count } of slots) {
+        mesh.count = count;
+        mesh.visible = count > 0;
+        if (!count) continue;
+        mesh.instanceMatrix.needsUpdate = true;
+        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      }
 
       renderer.resetState();
       renderer.render(scene, camera);

@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildNetwork, buildTileRoads, clipToRect, joinTiles, mercX, mercY, refsAt, type RoadFeature } from "./trafficNetwork.ts";
-import { carPose, Traffic, type Car, type Pose } from "./trafficSim.ts";
+import {
+  carPose,
+  laneOffset,
+  pickKind,
+  Traffic,
+  VEHICLE_KINDS,
+  VEHICLES,
+  type Car,
+  type Pose,
+  type VehicleKind,
+} from "./trafficSim.ts";
 
 const Z = 14;
 const tileOf = (lon: number, lat: number) => ({
@@ -256,6 +266,214 @@ test("a cell built from the smaller tiles that make it up has the same roads as 
   const net = joinTiles([fromKids]);
   const joined = [...net.nodes.values()].some((refs) => new Set(refs.map((r) => r.road)).size === 2);
   assert.ok(fromKids.length === 1 || joined);
+});
+
+// How many of each kind pickKind gives on a road class, over an even sweep of random numbers.
+const mixOn = (cls: string, n = 20000) => {
+  const counts = Object.fromEntries(VEHICLE_KINDS.map((k) => [k, 0])) as Record<VehicleKind, number>;
+  for (let i = 0; i < n; i++) counts[pickKind(cls, (i + 0.5) / n)]++;
+  return counts;
+};
+
+test("the vehicle mix follows the road class", () => {
+  for (const cls of ["service", "minor"]) {
+    const m = mixOn(cls);
+    assert.equal(m.bus, 0, `no buses on ${cls} roads`);
+    assert.equal(m.lorry, 0, `no lorries on ${cls} roads`);
+    assert.ok(m.van > m.motorbike, "vans are more common than motorbikes");
+    assert.ok(m.motorbike > 0, "a few motorbikes");
+  }
+  const service = mixOn("service");
+  const motorway = mixOn("motorway");
+  const secondary = mixOn("secondary");
+  assert.ok(service.van / 20000 > 0.25, "vans are common on service roads");
+  assert.ok(motorway.lorry / 20000 > 0.12, "lorries are common on the motorway");
+  assert.ok(motorway.lorry > secondary.lorry && secondary.lorry > mixOn("tertiary").lorry);
+  assert.ok(secondary.bus > 0 && mixOn("primary").bus > 0 && mixOn("trunk").bus > 0 && motorway.bus > 0);
+  for (const cls of ["motorway", "trunk", "primary", "secondary", "tertiary", "minor", "service"]) {
+    const m = mixOn(cls);
+    assert.ok(m.hatchback > m.saloon, `${cls}: hatchbacks are the commonest`);
+    assert.ok(m.motorbike / 20000 < 0.1, `${cls}: motorbikes are few`);
+  }
+  assert.ok(VEHICLE_KINDS.every((k) => mixOn("tertiary")[k] > 0 || k === "bus" || k === "lorry"));
+});
+
+// Many parallel roads of one class, side by side, so a fill has enough vehicles to count.
+const parallel = (n: number, over: Partial<RoadFeature>) =>
+  buildNetwork(
+    Array.from({ length: n }, (_, k) => {
+      const y = lat + k * 0.0003;
+      return { ...road(-0.1, -0.09, over), coords: [[-0.1, y], [-0.09, y]] as [number, number][] };
+    }),
+  );
+
+test("a fill spawns vehicles of the mix for its road: only small ones on a service road, big ones on a trunk road", () => {
+  const a = new Traffic(seeded());
+  a.setNetwork(parallel(20, { cls: "service" }), region);
+  assert.ok(a.cars.length > 30, `${a.cars.length} vehicles`);
+  assert.ok(a.cars.every((c) => c.kind !== "bus" && c.kind !== "lorry"));
+  assert.ok(a.cars.some((c) => c.kind === "van"));
+
+  const b = new Traffic(seeded());
+  b.setNetwork(parallel(30, { cls: "trunk", oneway: 1 }), region);
+  const kinds = new Set(b.cars.map((c) => c.kind));
+  assert.ok(b.cars.length > 100, `${b.cars.length} vehicles`);
+  for (const k of VEHICLE_KINDS) assert.ok(kinds.has(k), `a ${k} on the trunk road`);
+  // Each vehicle's own length and speed come from its kind.
+  for (const c of b.cars) {
+    const spec = VEHICLES[c.kind];
+    assert.ok(c.len >= spec.length * spec.lenVar[0] - 1e-9 && c.len <= spec.length * spec.lenVar[1] + 1e-9);
+    assert.ok(c.speedFactor >= spec.speed[0] - 1e-9 && c.speedFactor <= spec.speed[1] + 1e-9);
+  }
+});
+
+test("each kind is sized and tuned like what it is", () => {
+  const v = VEHICLES;
+  assert.ok(v.motorbike.length < v.hatchback.length && v.hatchback.length < v.saloon.length);
+  assert.ok(v.saloon.length < v.van.length && v.van.length < v.bus.length && v.van.length < v.lorry.length);
+  assert.ok(v.motorbike.width < v.hatchback.width && v.hatchback.width < v.van.width && v.van.width < v.bus.width);
+  // Heavy vehicles accelerate slowly, keep a longer gap and are not faster than cars.
+  assert.ok(v.lorry.accel < v.bus.accel && v.bus.accel < v.hatchback.accel && v.hatchback.accel < v.motorbike.accel);
+  assert.ok(v.lorry.headway > v.hatchback.headway && v.lorry.minGap > v.hatchback.minGap);
+  assert.ok(v.lorry.speed[1] < v.hatchback.speed[1] && v.bus.speed[1] < v.hatchback.speed[1]);
+});
+
+test("wide vehicles keep clear of the centre line on two-way roads, and stay on the left", () => {
+  for (const cls of ["motorway", "trunk", "primary", "secondary", "tertiary", "minor", "service"]) {
+    const net = buildNetwork([road(-0.1, -0.09, { cls })]);
+    const r = net.roads[0];
+    for (const kind of VEHICLE_KINDS) {
+      const w = VEHICLES[kind].width;
+      const o = laneOffset(r, 1, w);
+      assert.ok(o - w / 2 >= 0.1 - 1e-9, `${kind} on ${cls}: inner side ${(o - w / 2).toFixed(2)} m from the centre line`);
+      if (r.width >= 7) assert.ok(o + w / 2 <= r.width / 2 + 1e-9, `${kind} on ${cls}: inside the kerb`);
+      assert.ok(o > 0, "left of the line");
+    }
+  }
+  // A bus on a 7 m road still sits in the middle of its lane; a van on a 4 m one moves over a little.
+  const minor = buildNetwork([road(-0.1, -0.09)]).roads[0];
+  assert.equal(laneOffset(minor, 1, VEHICLES.bus.width), minor.width / 4);
+  const service = buildNetwork([road(-0.1, -0.09, { cls: "service" })]).roads[0];
+  assert.ok(laneOffset(service, 1, VEHICLES.van.width) > service.width / 4);
+  // Other roads are as before.
+  assert.equal(laneOffset(minor, 1), minor.width / 4);
+  const wide = buildNetwork([road(-0.1, -0.09, { cls: "primary", oneway: 1 })]).roads[0];
+  assert.equal(laneOffset(wide, -1, 2.5), (-1 * wide.width) / 4);
+  const narrow = buildNetwork([road(-0.1, -0.09, { oneway: 1 })]).roads[0];
+  assert.equal(laneOffset(narrow, 1, 2.5), 0);
+});
+
+test("a spawned vehicle sits in its lane for its width, and drives on the left", () => {
+  const net = buildNetwork([road(-0.1, -0.09, { cls: "service" })]);
+  const t = new Traffic(seeded());
+  t.setNetwork(net, region);
+  const p = newPose();
+  const lineY = mercY(lat);
+  for (const car of t.cars) {
+    if (car.s < 5 || car.s > car.road.length - 5) continue;
+    carPose(car, p);
+    const side = (car.dir === 1 ? lineY - p.y : p.y - lineY) / car.road.perM; // metres left of the line
+    assert.ok(side - VEHICLES[car.kind].width / 2 >= 0.1 - 1e-6, `${car.kind} overlaps the centre line`);
+  }
+});
+
+// A standing queue: the car at the front is stopped for good, the rest drive up behind it.
+function queueOf(kinds: VehicleKind[], gapM = 60, startV = 12) {
+  const net = buildNetwork([road(-0.1, -0.09, { oneway: 1, cls: "tertiary" })]);
+  const t = new Traffic(seeded());
+  t.setNetwork(net, region);
+  const base = t.cars[0];
+  const cars = kinds.map((kind, i): Car => {
+    const spec = VEHICLES[kind];
+    return {
+      ...base,
+      id: 1000 + i,
+      kind,
+      len: spec.length,
+      s: 400 - i * gapM,
+      v: i ? startV : 0,
+      speedFactor: i ? 1.1 : 0.0001,
+      lane: 1,
+      offset: 0,
+      next: undefined,
+      prev: undefined,
+      jx: 0,
+      jy: 0,
+      wait: 0,
+    };
+  });
+  keepOnly(t, ...cars);
+  return { t, cars };
+}
+
+test("a follower stops a length-aware distance behind: longer vehicles take more road, heavy ones keep more gap", () => {
+  const settle = (lead: VehicleKind, follower: VehicleKind) => {
+    const { t, cars } = queueOf([lead, follower], 60, 12);
+    const [a, b] = cars;
+    for (let i = 0; i < 1200; i++) {
+      t.step(0.05);
+      a.s = 400; // the lead stays put
+      a.v = 0;
+    }
+    assert.ok(b.v < 0.05, "the follower stopped");
+    const bumper = a.s - b.s - (a.len + b.len) / 2;
+    assert.ok(bumper > 0, `${follower} behind ${lead} overlaps`);
+    return { centre: a.s - b.s, bumper };
+  };
+  const behindBus = settle("bus", "hatchback");
+  const behindBike = settle("motorbike", "hatchback");
+  assert.ok(behindBus.centre > behindBike.centre + 4, "a bus takes more road than a motorbike");
+  // The bumper gap at a standstill is about the follower's own minimum gap, whatever the one in front is.
+  for (const kind of VEHICLE_KINDS) {
+    const f = settle("hatchback", kind);
+    assert.ok(Math.abs(f.bumper - VEHICLES[kind].minGap) < 1.2, `${kind}: stopped ${f.bumper.toFixed(2)} m from the bumper`);
+  }
+  assert.ok(settle("hatchback", "lorry").bumper > settle("hatchback", "motorbike").bumper);
+});
+
+test("a lorry takes longer to get going than a hatchback, a motorbike less", () => {
+  const speedAfter = (kind: VehicleKind) => {
+    const { t, cars } = queueOf([kind]);
+    cars[0].v = 0;
+    cars[0].speedFactor = 1;
+    for (let i = 0; i < 100; i++) t.step(0.05); // 5 s from rest
+    return cars[0].v;
+  };
+  assert.ok(speedAfter("lorry") < speedAfter("hatchback"));
+  assert.ok(speedAfter("hatchback") < speedAfter("motorbike"));
+});
+
+test("a queue of mixed vehicles never overlaps", () => {
+  const kinds: VehicleKind[] = ["lorry", "motorbike", "bus", "hatchback", "van", "saloon", "motorbike", "lorry", "saloon", "bus", "van", "hatchback"];
+  const { t, cars } = queueOf(kinds, 30, 13);
+  for (let i = 0; i < 1500; i++) {
+    t.step(0.05);
+    cars[0].s = 400; // the lead stays put
+    cars[0].v = 0;
+    for (let k = 1; k < cars.length; k++) {
+      const front = cars[k - 1];
+      const back = cars[k];
+      if (front.road !== back.road) continue;
+      const bumper = front.s - back.s - (front.len + back.len) / 2;
+      assert.ok(bumper > 0, `${back.kind} ${k} hit the ${front.kind} ahead at step ${i} (${bumper.toFixed(2)} m)`);
+    }
+  }
+  assert.ok(cars.slice(1).every((c) => c.v < 0.1), "all stopped behind the blocked lead");
+  // And all in one line, in order.
+  for (let k = 1; k < cars.length; k++) assert.ok(cars[k - 1].s > cars[k].s);
+});
+
+test("a long vehicle waits for room before it pulls out at a dead end turn, using its real length", () => {
+  const net = buildNetwork([road(-0.1, -0.095)]);
+  const t = new Traffic(seeded());
+  t.setNetwork(net, region);
+  const [bus, other] = t.cars;
+  keepOnly(t, bus, other);
+  Object.assign(bus, { kind: "bus", len: VEHICLES.bus.length, dir: 1, next: undefined, prev: undefined, v: 0, lane: 1, s: bus.road.length - 8 });
+  // A hatchback just behind the bus's turning point, in the lane it would turn into (the other direction).
+  Object.assign(other, { kind: "hatchback", len: VEHICLES.hatchback.length, dir: -1, next: undefined, prev: undefined, v: 0, lane: 1, s: bus.s - 7, speedFactor: 0.0001 });
+  for (let i = 0; i < 80; i++) t.step(0.05);
+  assert.equal(bus.dir, 1, "a 10 m bus does not turn round into a car 7 m away");
 });
 
 // A main road running east with a side road that ends on it half way along, 0.4 m short like the tiles do.
