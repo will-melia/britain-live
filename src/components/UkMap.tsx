@@ -14,6 +14,7 @@ import NationalTrainsLayer from "./NationalTrainsLayer";
 import PlanesLayer from "./PlanesLayer";
 import RiversLayer from "./RiversLayer";
 import ShipsLayer from "./ShipsLayer";
+import TrafficLayer from "./TrafficLayer";
 import TrainsLayer from "./TrainsLayer";
 import WeatherLayer from "./WeatherLayer";
 import WeatherMapsLayer from "./WeatherMapsLayer";
@@ -160,6 +161,7 @@ export default function UkMap() {
   const [weather, setWeather] = useState(true);
   const [rivers, setRivers] = useState(true);
   const [ships, setShips] = useState(true);
+  const [cars, setCars] = useState(true);
   const [trains, setTrains] = useState(true);
   const [nationalTrains, setNationalTrains] = useState(true);
   // Weather pictures start off: nothing is fetched until someone turns one on.
@@ -365,6 +367,10 @@ export default function UkMap() {
           <input type="checkbox" checked={ships} onChange={(e) => setShips(e.target.checked)} />
           Ships
         </label>
+        <label className="flex cursor-pointer items-center gap-2" title="Simulated, not live traffic. Zoom in close to street level.">
+          <input type="checkbox" checked={cars} onChange={(e) => setCars(e.target.checked)} />
+          Cars (simulated)
+        </label>
         <label className="flex cursor-pointer items-center gap-2">
           <input type="checkbox" checked={trains} onChange={(e) => setTrains(e.target.checked)} />
           London trains
@@ -387,6 +393,7 @@ export default function UkMap() {
         </label>
         {map && <WeatherMapsLayer map={map} enabled={{ radar, fog, cloud }} />}
         {map && <ShipsLayer map={map} visible={ships} />}
+        {map && <TrafficLayer map={map} visible={cars} />}
         {map && <TrainsLayer map={map} visible={trains} />}
         {map && <NationalTrainsLayer map={map} visible={nationalTrains} />}
       </div>
