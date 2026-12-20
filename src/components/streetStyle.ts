@@ -1,3 +1,4 @@
+import { ONEWAY_DRAW_WIDTH } from "@/lib/trafficNetwork";
 import type { ExpressionSpecification, FilterSpecification, Map as MapLibreMap } from "maplibre-gl";
 
 // Street-level look: grey pavement around buildings, real-width tarmac roads, and buildings that hide
@@ -34,6 +35,9 @@ const REPLACED = /^(road|bridge)_(motorway|motorway_link|link|minor|street|secon
 const carriageway: ExpressionSpecification = [
   "case",
   ["==", ["get", "ramp"], 1], 7,
+  // One half of a dual carriageway is drawn at its own width, not the whole road's (shared with the bridge decks).
+  ["all", ["!=", ["coalesce", ["get", "oneway"], 0], 0], ["match", ["get", "class"], ["motorway", "trunk", "primary"], true, false]],
+  ["match", ["get", "class"], "motorway", ONEWAY_DRAW_WIDTH.motorway, "trunk", ONEWAY_DRAW_WIDTH.trunk, "primary", ONEWAY_DRAW_WIDTH.primary, 0],
   ["match", ["get", "class"], "motorway", 22, "trunk", 16, "primary", 13, "secondary", 11, "tertiary", 9, "service", 4, 7],
 ];
 // Pavement (or hard shoulder) added across both sides, in metres.
