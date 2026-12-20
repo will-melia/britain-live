@@ -91,6 +91,100 @@ test("a side road that stops on the main road's line, between its points, is joi
   assert.equal(refsAt(lonely, s2.xs[1], s2.ys[1]).filter((r) => r.road !== s2).length, 0);
 });
 
+test("a junction the tiles split in two (roads in end at one point, roads on start 1.8 m away) is joined", () => {
+  // Two one-way roads come in and meet at P; two one-way roads go on from Q, 1.8 m east of P. Each group is
+  // joined within itself, so only the split-junction pass can join them.
+  const px = -0.095;
+  const qx = px + 1.8 / (111320 * Math.cos((lat * Math.PI) / 180));
+  const net = buildNetwork([
+    road(-0.1, px, { oneway: 1 }), // in from the west
+    north(px, lat - 0.002, lat), // in from the south
+    road(qx, -0.09, { oneway: 1 }), // on to the east
+    north(qx, lat, lat + 0.002), // on to the north
+  ]);
+  const west = net.roads.find((r) => r.xs[0] < mercX(-0.099))!;
+  const end = west.xs.length - 1;
+  const on = refsAt(net, west.xs[end], west.ys[end]).filter((r) => r.road !== west);
+  assert.equal(on.length, 3, "the west road's end now meets the other three");
+  // The meeting point is between P and Q, so no road moved more than half the gap.
+  assert.ok(Math.abs(west.xs[end] - (mercX(px) + mercX(qx)) / 2) < 1e-12);
+  // A car on it drives on instead of stopping at a dead end.
+  const t = new Traffic(seeded());
+  t.setNetwork(net, region);
+  const car = t.cars.find((c) => c.road === west) ?? t.cars[0];
+  keepOnly(t, car);
+  Object.assign(car, { road: west, dir: 1, s: west.length - 20, v: 8, next: undefined, prev: undefined });
+  for (let i = 0; i < 100 && car.road === west; i++) t.step(0.05);
+  assert.notEqual(car.road, west, "left the west road");
+  assert.ok(t.cars.includes(car));
+  // Ends 5 m apart are separate places, and stay apart.
+  const far = px + 5 / (111320 * Math.cos((lat * Math.PI) / 180));
+  const apart = buildNetwork([road(-0.1, px, { oneway: 1 }), north(px, lat - 0.002, lat), road(far, -0.09, { oneway: 1 }), north(far, lat, lat + 0.002)]);
+  const w2 = apart.roads.find((r) => r.xs[0] < mercX(-0.099))!;
+  assert.equal(refsAt(apart, w2.xs[w2.xs.length - 1], w2.ys[w2.ys.length - 1]).filter((r) => r.road !== w2).length, 1);
+});
+
+test("cars hardly ever turn into a one-way road that leads nowhere, and one stuck there shrinks away", () => {
+  // A junction: straight on is a one-way stub that ends with no way out, the side road goes on.
+  const net = buildNetwork([
+    road(-0.1, -0.095, { oneway: 1 }),
+    road(-0.095, -0.0945, { oneway: 1 }), // the stub: straight on, so it would be the usual pick
+    north(-0.095, lat, lat + 0.003, { oneway: 0 }), // a left turn, two-way, onwards
+  ]);
+  const main = net.roads.find((r) => r.xs[0] < mercX(-0.099))!;
+  const t = new Traffic(seeded());
+  t.setNetwork(net, region);
+  let stub = 0;
+  for (let k = 0; k < 200; k++) {
+    const car = t.cars[0];
+    keepOnly(t, car);
+    Object.assign(car, { road: main, dir: 1, s: 10, next: undefined });
+    t.step(0.01);
+    if (car.next && car.next.road.length < 50) stub++;
+  }
+  assert.ok(stub < 30, `took the dead-end stub ${stub} times in 200`);
+
+  // One that does reach the end pulls up, then shrinks to nothing before it goes: it never just vanishes.
+  const s = net.roads.find((r) => r.length < 50)!;
+  const c = t.cars[0];
+  keepOnly(t, c);
+  Object.assign(c, { road: s, dir: 1, s: 5, v: 4, next: undefined, prev: undefined, jx: 0, jy: 0 });
+  const p = newPose();
+  let lastScale = 1;
+  let shrank = false;
+  for (let i = 0; i < 400 && t.cars.includes(c); i++) {
+    t.step(0.05);
+    carPose(c, p, 0.05);
+    assert.ok(p.scale <= lastScale + 1e-9, "only ever shrinks");
+    if (p.scale < 1) shrank = true;
+    lastScale = p.scale;
+  }
+  assert.ok(!t.cars.includes(c), "gone in the end");
+  assert.ok(shrank && lastScale < 0.2, "shrank away before it went");
+});
+
+test("two roads that cross with no shared point get one there, unless one is a bridge", () => {
+  // An east-west road and a north-south road crossing mid-segment: neither has a point at the crossing.
+  const ew = road(-0.1, -0.09);
+  const ns = north(-0.095, lat - 0.002, lat + 0.002, { oneway: 0 });
+  const net = buildNetwork([ew, ns]);
+  const refs = refsAt(net, mercX(-0.095), mercY(lat));
+  assert.equal(new Set(refs.map((r) => r.road)).size, 2, "both roads have a point at the crossing");
+  const bridged = buildNetwork([ew, { ...ns, brunnel: "bridge" }]);
+  assert.equal(refsAt(bridged, mercX(-0.095), mercY(lat)).length, 0, "a bridge passes over without a junction");
+});
+
+test("a wide one-way road with the other carriageway alongside gets one lane, so the two never overlap", () => {
+  const m = 1 / 111320;
+  const eastbound = road(-0.1, -0.09, { oneway: 1, cls: "primary" });
+  const westbound = { ...road(-0.1, -0.09, { oneway: -1, cls: "primary" }), coords: [[-0.1, lat + 7 * m], [-0.09, lat + 7 * m]] as [number, number][] };
+  const paired = buildNetwork([eastbound, westbound]);
+  for (const r of paired.roads) assert.ok(r.width < 11, "one lane each");
+  // On its own (no carriageway alongside) a wide one-way road keeps two lanes.
+  const alone = buildNetwork([eastbound]);
+  assert.ok(alone.roads[0].width >= 11);
+});
+
 test("cars keep to the left of the way they are heading", () => {
   const net = buildNetwork([road(-0.1, -0.09)]);
   const t = new Traffic(seeded());
@@ -607,6 +701,84 @@ test("two roads merging into one take turns without overlapping", () => {
   }
   assert.equal(order.length, 8, "every car got through");
   assert.equal(order.join(""), "WSWSWSWS", "the two lanes alternate");
+});
+
+// A crossroads: two roads cross at P (-0.095, lat). Each is one line passing through P, or, with split, two
+// lines that end and start there.
+const crossroads = (split: boolean, eastWest: Partial<RoadFeature> = {}) => {
+  const p: [number, number] = [-0.095, lat];
+  const ew = (coords: [number, number][]): RoadFeature => ({ cls: "minor", oneway: 1, ramp: 0, coords, tile: tileOf(-0.1, lat), ...eastWest });
+  const ns = (coords: [number, number][]): RoadFeature => ({ cls: "minor", oneway: 1, ramp: 0, coords, tile: tileOf(-0.1, lat) });
+  return buildNetwork(
+    split
+      ? [ew([[-0.1, lat], p]), ew([p, [-0.09, lat]]), ns([[-0.095, lat - 0.003], p]), ns([p, [-0.095, lat + 0.003]])]
+      : [ew([[-0.1, lat], p, [-0.09, lat]]), ns([[-0.095, lat - 0.003], p, [-0.095, lat + 0.003]])],
+  );
+};
+const hatch = (t: Traffic, id: number): Car => ({ ...t.cars[0], id, kind: "hatchback" as VehicleKind, offset: 0, boxes: undefined, waiting: undefined, boxWait: 0 });
+
+for (const split of [false, true]) {
+  test(`crossing streams take turns at a crossroads and never drive through each other (${split ? "roads end there" : "roads pass through"})`, () => {
+    const net = crossroads(split);
+    const t = new Traffic(seeded());
+    t.setNetwork(net, region);
+    const start = (r: (typeof net.roads)[number]) => r.xs[0] < mercX(-0.0999) || r.ys[0] > mercY(lat - 0.0029);
+    const eastIn = net.roads.find((r) => r.ys[0] === mercY(lat) && start(r))!;
+    const northIn = net.roads.find((r) => r.xs[0] === mercX(-0.095) && start(r))!;
+    const pEast = refsAt(net, mercX(-0.095), mercY(lat)).find((r) => r.road === eastIn)!;
+    const pNorth = refsAt(net, mercX(-0.095), mercY(lat)).find((r) => r.road === northIn)!;
+    // Five cars on each, 20 m apart, the leaders timed to reach the crossing together.
+    const east = Array.from({ length: 5 }, (_, k) => hatch(t, 3000 + k));
+    const north = Array.from({ length: 5 }, (_, k) => hatch(t, 3100 + k));
+    keepOnly(t, ...east, ...north);
+    east.forEach((c, k) => place(c, eastIn, eastIn.cum[pEast.i] - 40 - 20 * k, 9));
+    north.forEach((c, k) => place(c, northIn, northIn.cum[pNorth.i] - 40 - 20 * k, 9));
+    const a = newPose();
+    const b = newPose();
+    const crossed = new Set<Car>();
+    const past = (c: Car) => {
+      const pa = carPose(c, a);
+      return east.includes(c) ? pa.x > mercX(-0.095) + 4 * c.road.perM : pa.y < mercY(lat) - 4 * c.road.perM;
+    };
+    let closest = Infinity;
+    for (let i = 0; i < 1200 && crossed.size < 10; i++) {
+      t.step(0.05);
+      for (const e of east)
+        for (const n of north) {
+          carPose(e, a);
+          carPose(n, b);
+          closest = Math.min(closest, Math.hypot(a.x - b.x, a.y - b.y) / e.road.perM);
+        }
+      for (const c of [...east, ...north]) if (past(c)) crossed.add(c);
+    }
+    // Two hatchbacks crossing at right angles touch once their middles are within about 3 m.
+    assert.ok(closest > 3.2, `two crossing cars came within ${closest.toFixed(1)} m of each other`);
+    assert.equal(crossed.size, 10, "every car got across");
+  });
+}
+
+test("opposite streams on a two-way road keep flowing through a junction: they do not cross", () => {
+  const net = crossroads(false, { oneway: 0, cls: "tertiary" });
+  const t = new Traffic(seeded());
+  t.setNetwork(net, region);
+  const mainRoad = net.roads.find((r) => r.cls === "tertiary")!;
+  const pI = refsAt(net, mercX(-0.095), mercY(lat)).find((r) => r.road === mainRoad)!;
+  const at = mainRoad.cum[pI.i];
+  const eastbound = Array.from({ length: 3 }, (_, k) => hatch(t, 4000 + k));
+  const westbound = Array.from({ length: 3 }, (_, k) => hatch(t, 4100 + k));
+  keepOnly(t, ...eastbound, ...westbound);
+  eastbound.forEach((c, k) => place(c, mainRoad, at - 40 - 25 * k, 12));
+  westbound.forEach((c, k) => {
+    place(c, mainRoad, at + 40 + 25 * k, 12);
+    c.dir = -1;
+  });
+  for (const c of t.cars) c.offset = laneOffset(mainRoad, 1, VEHICLES.hatchback.width);
+  let slowest = Infinity;
+  for (let i = 0; i < 160; i++) {
+    t.step(0.05);
+    for (const c of t.cars) slowest = Math.min(slowest, c.v);
+  }
+  assert.ok(slowest > 9, `a car slowed to ${slowest.toFixed(1)} m/s for the other stream`);
 });
 
 test("brakeOn has hysteresis: hard braking lights it, a light touch keeps it, easing off lets it go", () => {
