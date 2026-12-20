@@ -169,7 +169,9 @@ export const TRAFFIC_REAL = {
 } as const;
 
 // Adds the registered app key (if set) to a TfL URL. Server-side only: never ship the key to a browser.
+// In production the TfL layer stays off until a key is set: the licence applies from registration.
 export function tflUrl(path: string): string {
   const key = process.env.TFL_APP_KEY;
+  if (!key && process.env.NODE_ENV === "production") throw new Error("TfL layer off: set TFL_APP_KEY (register first)");
   return `${TFL.baseUrl}${path}${key ? `${path.includes("?") ? "&" : "?"}app_key=${encodeURIComponent(key)}` : ""}`;
 }
