@@ -11,8 +11,10 @@ import {
   type Road,
   type TileId,
 } from "@/lib/trafficNetwork";
+import { bridgeSpans, deckHeight, type Span } from "@/lib/bridges";
 import { carPose, lampLevels, MAX_CARS, Traffic, VEHICLES, VEHICLE_KINDS, type LampLevels, type Pose, type VehicleKind } from "@/lib/trafficSim";
 import { buildVehicleModel, VEHICLE_COLOURS } from "./trafficVehicleModels";
+import { DECK_COLOURS, edgesM } from "./streetStyle";
 
 export const TRAFFIC_LAYER = "traffic-3d";
 // Below this zoom cars would be a few pixels long, so none are simulated or drawn.
@@ -35,6 +37,12 @@ const KEEP_DECODED = 60; // read map tiles kept between frames while cells are b
 const TARGET_FPS = 60; // the cars' frame rate cap, on displays faster than this
 const HEIGHT_EVERY = 20; // frames between ground-height lookups for each car
 const HEIGHT_EASE_PER_S = 4; // how fast the drawn height follows the last lookup, so cars glide over bumps, not hop
+// Bridge decks: level between where each bridge meets the ground (see bridges.ts), drawn as slabs.
+const DECK_TOP_M = 0.3; // the deck's surface above the ground at its ends, to stay clear of the terrain
+const DECK_DEPTH_M = 1.4; // the slab's thickness, seen from the side
+const DECK_SIDE = new THREE.Color("#8d8a83");
+const DECK_UNDER = new THREE.Color("#5f5d58");
+const DECK_HEIGHTS_MS = 1000; // how often the ground at each bridge's ends is looked up again (finer terrain loads)
 
 // Night look. All of it is driven by one number (0 = day, 1 = full night) that the map's clock gives, and is
 // free in daylight: the lamp glow is one emissive term in the shader, the beams are one extra draw call that is
@@ -109,6 +117,8 @@ export type TrafficLayer = maplibregl.CustomLayerInterface & {
   carCount: () => number;
   // The night level 0..1 (0 = day): lamps, beams and the dimmer, cooler light on the bodies follow it.
   setNight: (night: number) => void;
+  // Whether bridge decks are drawn (they stand in for the map's own bridge roads, so they follow the Roads toggle).
+  setDecks: (on: boolean) => void;
 };
 
 // One soft wedge of light on the ground, nose along +Z from 0 to 1, bright at the vehicle and fading to
@@ -158,6 +168,75 @@ function addLampGlow(material: THREE.MeshStandardMaterial, uniforms: { uHead: { 
   };
 }
 
+// The decks of these bridges as one mesh: a road surface (tarmac between two pavement strips) on top of a
+// slab with sides and an underside. Positions are relative to `anchor` (Mercator), so float32 keeps them exact.
+// heightAt gives the deck surface's height in metres at a point, or null where it is not known (left out).
+function deckGeometry(spans: Span[], heightAt: (span: Span, x: number, y: number) => number | null, anchor: { x: number; y: number }) {
+  const pos: number[] = [];
+  const col: number[] = [];
+  const tarmac = new THREE.Color(DECK_COLOURS.tarmac);
+  const edge = new THREE.Color(DECK_COLOURS.edge);
+  const quad = (a: number[], b: number[], c: number[], d: number[], colour: THREE.Color) => {
+    for (const p of [a, b, c, a, c, d]) {
+      pos.push(...p);
+      col.push(colour.r, colour.g, colour.b);
+    }
+  };
+  for (const span of spans)
+    for (const road of span.roads) {
+      const n = road.xs.length;
+      const hs: number[] = [];
+      for (let i = 0; i < n; i++) {
+        const h = heightAt(span, road.xs[i], road.ys[i]);
+        if (h == null) break;
+        hs.push(h);
+      }
+      if (hs.length < n) continue;
+      const perM = road.perM;
+      const tar = (road.drawWidth / 2) * perM;
+      const cas = ((road.drawWidth + edgesM(road.cls)) / 2) * perM;
+      // Each vertex's sideways direction, mitred at bends so the strips meet.
+      const side: [number, number][] = [];
+      for (let i = 0; i < n; i++) {
+        const a = Math.max(0, i - 1);
+        const b = Math.min(n - 1, i + 1);
+        let dx = road.xs[b] - road.xs[a];
+        let dy = road.ys[b] - road.ys[a];
+        const len = Math.hypot(dx, dy) || 1;
+        dx /= len;
+        dy /= len;
+        let k = 1;
+        if (i > 0 && i < n - 1) {
+          const sx = road.xs[i + 1] - road.xs[i];
+          const sy = road.ys[i + 1] - road.ys[i];
+          const sl = Math.hypot(sx, sy) || 1;
+          k = 1 / Math.max(0.5, (dx * sx + dy * sy) / sl);
+        }
+        side.push([-dy * k, dx * k]);
+      }
+      const at = (i: number, off: number, h: number) => [
+        road.xs[i] - anchor.x + side[i][0] * off,
+        road.ys[i] - anchor.y + side[i][1] * off,
+        h * perM,
+      ];
+      for (let i = 0; i + 1 < n; i++) {
+        const j = i + 1;
+        const top = (k: number, off: number) => at(k, off, hs[k]);
+        const low = (k: number, off: number) => at(k, off, hs[k] - DECK_DEPTH_M);
+        quad(top(i, -cas), top(j, -cas), top(j, -tar), top(i, -tar), edge);
+        quad(top(i, -tar), top(j, -tar), top(j, tar), top(i, tar), tarmac);
+        quad(top(i, tar), top(j, tar), top(j, cas), top(i, cas), edge);
+        quad(top(i, -cas), low(i, -cas), low(j, -cas), top(j, -cas), DECK_SIDE);
+        quad(top(i, cas), top(j, cas), low(j, cas), low(i, cas), DECK_SIDE);
+        quad(low(i, -cas), low(i, cas), low(j, cas), low(j, -cas), DECK_UNDER);
+      }
+    }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+  return g;
+}
+
 export function createTrafficLayer(): TrafficLayer {
   let map: maplibregl.Map;
   let renderer: THREE.WebGLRenderer;
@@ -175,6 +254,42 @@ export function createTrafficLayer(): TrafficLayer {
   const lamps: LampLevels = { head: 0, tail: 0 };
   let night = 0;
   let removed = false;
+
+  // Bridges in the current network, the ground height at each one's ends (by span key), and their decks.
+  let spans: Span[] = [];
+  let spanOf = new Map<Road, Span>();
+  const endHeights = new Map<string, (number | null)[]>();
+  let lastDeckHeights = -Infinity;
+  let decksDirty = false;
+  let decksOn = true;
+  let deckMesh: THREE.Mesh | null = null;
+  let deckMaterial: THREE.MeshBasicMaterial | null = null;
+  let deckAnchor = { x: 0, y: 0 };
+  const deckAt = (span: Span, x: number, y: number) => {
+    const h = deckHeight(span.ends, endHeights.get(span.key) ?? [], x, y);
+    return h == null ? null : h + DECK_TOP_M;
+  };
+
+  // Looks up the ground at the bridges' ends again now and then (the terrain gets finer as it loads), and
+  // rebuilds the deck mesh when the bridges or those heights changed.
+  function updateDecks(now: number) {
+    if (now - lastDeckHeights > DECK_HEIGHTS_MS) {
+      lastDeckHeights = now;
+      for (const span of spans) {
+        const hs = span.ends.map(([x, y]) => map.queryTerrainElevation([lonOf(x), latOf(y)]) ?? null);
+        const old = endHeights.get(span.key);
+        if (!old || old.length !== hs.length || hs.some((h, i) => (h == null) !== (old[i] == null) || Math.abs((h ?? 0) - (old[i] ?? 0)) > 0.05))
+          decksDirty = true;
+        endHeights.set(span.key, hs);
+      }
+    }
+    if (!decksDirty || !deckMesh) return;
+    decksDirty = false;
+    const first = spans[0]?.roads[0];
+    deckAnchor = first ? { x: first.xs[0], y: first.ys[0] } : { x: 0, y: 0 };
+    deckMesh.geometry.dispose();
+    deckMesh.geometry = deckGeometry(spans, deckAt, deckAnchor);
+  }
 
   // Road cells: built once, kept (what a cell holds never changes, whichever map tiles it was read from). A cell
   // only part loaded (zoomed in close, MapLibre loads small tiles near the camera, so the cells round the view
@@ -396,7 +511,13 @@ export function createTrafficLayer(): TrafficLayer {
       .join(",");
     if (key !== netKey) {
       netKey = key;
-      traffic.setNetwork(joinTiles(have.map((k) => cellRoads.get(k)!.roads)));
+      const net = joinTiles(have.map((k) => cellRoads.get(k)!.roads));
+      traffic.setNetwork(net);
+      ({ spans, spanOf } = bridgeSpans(net));
+      const live = new Set(spans.map((s) => s.key));
+      for (const k of endHeights.keys()) if (!live.has(k)) endHeights.delete(k);
+      lastDeckHeights = -Infinity; // look up the new bridges' ends
+      decksDirty = true;
       lastMaintain = -Infinity;
       forgetOldCells(new Set(have));
     }
@@ -478,6 +599,11 @@ export function createTrafficLayer(): TrafficLayer {
       beams.visible = false;
       beams.renderOrder = 1; // after the vehicles
       scene.add(beams);
+      // Two-sided: the slab's faces are not all wound the same way, and its underside shows from low down.
+      deckMaterial = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide });
+      deckMesh = new THREE.Mesh(new THREE.BufferGeometry(), deckMaterial);
+      deckMesh.frustumCulled = false;
+      scene.add(deckMesh);
       m.on("sourcedata", onSourceData);
     },
 
@@ -488,6 +614,8 @@ export function createTrafficLayer(): TrafficLayer {
       for (const slot of slots) slot.mesh.geometry.dispose();
       beams?.geometry.dispose();
       beamMaterial?.dispose();
+      deckMesh?.geometry.dispose();
+      deckMaterial?.dispose();
       material?.dispose();
       renderer.dispose();
     },
@@ -506,6 +634,7 @@ export function createTrafficLayer(): TrafficLayer {
       const dt = lastFrame ? Math.min(0.1, gap / 1000) : 0;
       lastFrame = now;
       const busy = updateNetwork(now);
+      updateDecks(now);
       traffic.step(dt);
       frame++;
 
@@ -524,6 +653,13 @@ export function createTrafficLayer(): TrafficLayer {
       ambient.color.setRGB(1 + (NIGHT_TINT.r - 1) * night, 1 + (NIGHT_TINT.g - 1) * night, 1 + (NIGHT_TINT.b - 1) * night);
       sun.intensity = SUN_DAY + (SUN_NIGHT - SUN_DAY) * night;
       const withBeams = lamps.head > BEAM_MIN && beams !== null;
+      if (deckMesh && deckMaterial) {
+        deckMesh.visible = decksOn && spans.length > 0;
+        deckMesh.position.set(deckAnchor.x - origin.x, deckAnchor.y - origin.y, 0);
+        // Unlit, so dimmed and cooled by hand at night, as the scene lights do the vehicles.
+        const dim = 1 - (1 - AMBIENT_NIGHT / AMBIENT_DAY) * night;
+        deckMaterial.color.setRGB(dim * (1 + (NIGHT_TINT.r - 1) * night), dim * (1 + (NIGHT_TINT.g - 1) * night), dim);
+      }
       if (beamMaterial) beamMaterial.color.setScalar(lamps.head * 0.8);
 
       for (const slot of slots) slot.count = 0;
@@ -533,12 +669,21 @@ export function createTrafficLayer(): TrafficLayer {
         carPose(car, pose, dt);
         // The ground under it, looked up every so often (cars move a few metres between looks), and followed
         // a little every frame: a jump to each new lookup made cars hop up and down a few times a second.
-        if (car.groundH === undefined || (frame + car.id) % HEIGHT_EVERY === 0) {
-          const h = map.queryTerrainElevation([lonOf(pose.x), latOf(pose.y)]);
-          if (h != null) car.groundH = h;
+        // On a bridge, the deck: the terrain there is the ground under it. Worked out every frame (it is cheap) and
+        // taken as it is, so a car stays on a sloping deck instead of trailing below it.
+        const span = car.road.bridge ? spanOf.get(car.road) : undefined;
+        const deck = span ? deckAt(span, pose.x, pose.y) : null;
+        if (deck != null) {
+          car.groundH = deck - DECK_TOP_M;
+          car.h = deck;
+        } else {
+          if (car.groundH === undefined || (frame + car.id) % HEIGHT_EVERY === 0) {
+            const h = map.queryTerrainElevation([lonOf(pose.x), latOf(pose.y)]);
+            if (h != null) car.groundH = h;
+          }
+          if (car.groundH !== undefined)
+            car.h = car.h === undefined ? car.groundH : car.h + (car.groundH - car.h) * (1 - Math.exp(-dt * HEIGHT_EASE_PER_S));
         }
-        if (car.groundH !== undefined)
-          car.h = car.h === undefined ? car.groundH : car.h + (car.groundH - car.h) * (1 - Math.exp(-dt * HEIGHT_EASE_PER_S));
         const perM = car.road.perM;
         const slot = slotOf[car.kind];
         const size = perM * pose.scale; // pose.scale drops to 0 as a vehicle stuck at a one-way end shrinks away
@@ -598,6 +743,11 @@ export function createTrafficLayer(): TrafficLayer {
 
     setNight(value) {
       night = Math.min(1, Math.max(0, value));
+      if (map) map.triggerRepaint();
+    },
+
+    setDecks(on) {
+      decksOn = on;
       if (map) map.triggerRepaint();
     },
   };

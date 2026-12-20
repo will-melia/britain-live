@@ -76,6 +76,28 @@ function addGround(map: MapLibreMap) {
   );
 }
 
+// From this zoom the simulated traffic draws road bridges as raised 3D decks (trafficModelLayer.ts), so the
+// flat bridge roads laid on the terrain, which dip into the valley or river under every bridge, are hidden
+// there while it does. Same zoom as the cars (TRAFFIC_MIN_ZOOM).
+export const BRIDGE_DECK_ZOOM = 16;
+export const DECK_COLOURS = { tarmac: TARMAC, edge: PAVEMENT_EDGE };
+// Pavement (or hard shoulder) across both sides of a road of this class, as `edges` draws it.
+export const edgesM = (cls: string) => (cls === "motorway" || cls === "trunk" ? 2 : cls === "service" ? 1.5 : 4);
+const BRIDGE_LAYERS = ["road_real_bridge_casing", "road_real_bridge"];
+const centreFilter = (withBridges: boolean): FilterSpecification => [
+  "all",
+  ["match", ["get", "class"], ["trunk", "primary", "secondary", "tertiary"], true, false],
+  ["match", ["get", "brunnel"], withBridges ? ["tunnel"] : ["tunnel", "bridge"], false, true],
+  ["!=", ["get", "oneway"], 1],
+];
+
+export function setRaisedBridges(map: MapLibreMap, raised: boolean) {
+  const opacity: ExpressionSpecification = raised ? ["step", ["zoom"], 0, ROAD_ZOOM, 1, BRIDGE_DECK_ZOOM, 0] : fromRoadZoom;
+  for (const id of BRIDGE_LAYERS) if (map.getLayer(id)) map.setPaintProperty(id, "line-opacity", opacity);
+  // The centre line goes on the deck instead (it starts at zoom 16 anyway).
+  if (map.getLayer("road_real_centre")) map.setFilter("road_real_centre", centreFilter(!raised));
+}
+
 // Layer ids start with "road_" so the Roads toggle covers them.
 function addRoads(map: MapLibreMap) {
   // Under the rail lines, so level crossings and rail bridges still show.
@@ -100,12 +122,7 @@ function addRoads(map: MapLibreMap) {
       id: "road_real_centre",
       minzoom: ROAD_ZOOM,
       // Centre line on two-way main roads only; most side streets have none.
-      filter: [
-        "all",
-        ["match", ["get", "class"], ["trunk", "primary", "secondary", "tertiary"], true, false],
-        ["!=", ["get", "brunnel"], "tunnel"],
-        ["!=", ["get", "oneway"], 1],
-      ],
+      filter: centreFilter(true),
       paint: {
         "line-color": "#e8e6df",
         "line-width": ["interpolate", ["exponential", 2], ["zoom"], 16, 0.8, 20, 4],
