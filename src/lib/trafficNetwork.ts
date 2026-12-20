@@ -12,6 +12,7 @@ type Pt = [number, number];
 export type RoadFeature = {
   cls: string;
   subclass?: string;
+  service?: string; // for rail and transit lines: siding, yard, crossover and so on
   access?: string;
   brunnel?: string;
   oneway: number; // 1 = start to end only, -1 = end to start only, 0 = both ways

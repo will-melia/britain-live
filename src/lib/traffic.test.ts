@@ -17,6 +17,7 @@ import {
   type Pose,
   type VehicleKind,
 } from "./trafficSim.ts";
+import { isEmergency } from "./trafficRoadUsers.ts";
 
 const Z = 14;
 const tileOf = (lon: number, lat: number) => ({
@@ -417,7 +418,8 @@ test("a fill spawns vehicles of the mix for its road: only small ones on a servi
   b.setNetwork(parallel(30, { cls: "trunk", oneway: 1 }), region);
   const kinds = new Set(b.cars.map((c) => c.kind));
   assert.ok(b.cars.length > 100, `${b.cars.length} vehicles`);
-  for (const k of VEHICLE_KINDS) assert.ok(kinds.has(k), `a ${k} on the trunk road`);
+  // Every kind of motor vehicle, but no cyclists (and emergency vehicles are too rare to count on).
+  for (const k of VEHICLE_KINDS) if (k !== "cyclist" && !isEmergency(k)) assert.ok(kinds.has(k), `a ${k} on the trunk road`);
   // Each vehicle's own length and speed come from its kind.
   for (const c of b.cars) {
     const spec = VEHICLES[c.kind];
@@ -634,7 +636,7 @@ test("after MAX_WAIT_S a side road car takes a smaller gap, so a steady stream c
   const { net, main, side, entry } = tJunction();
   const t = new Traffic(seeded());
   t.setNetwork(net, region);
-  const waiter = t.cars[0];
+  const waiter = t.cars.find((c) => c.kind === "hatchback") ?? t.cars[0];
   // A stream of cars, copies of one car with their own ids.
   const stream = Array.from({ length: 10 }, (_, k) => ({ ...waiter, id: 1000 + k }));
   keepOnly(t, waiter, ...stream);

@@ -13,11 +13,22 @@
 // whose paths cross at a junction take turns through its box (see BOX_MIN_R), so none drive through another.
 
 import { emptyNetwork, latOf, lonOf, nodeKey, refsAt, type Network, type Road } from "./trafficNetwork.ts";
+import {
+  EXTRA_KINDS,
+  EXTRA_VEHICLES,
+  extraShare,
+  isEmergency,
+  MAX_EMERGENCY,
+  pickExtra,
+  type CrossingSource,
+  type ExtraKind,
+} from "./trafficRoadUsers.ts";
 
 export const MAX_CARS = 700;
 
-export type VehicleKind = "hatchback" | "saloon" | "van" | "bus" | "lorry" | "motorbike";
-export const VEHICLE_KINDS: readonly VehicleKind[] = ["hatchback", "saloon", "van", "bus", "lorry", "motorbike"];
+// The cars, vans and the like, then the extra road users (cyclists and emergency vehicles, see trafficRoadUsers.ts).
+export type VehicleKind = "hatchback" | "saloon" | "van" | "bus" | "lorry" | "motorbike" | ExtraKind;
+export const VEHICLE_KINDS: readonly VehicleKind[] = ["hatchback", "saloon", "van", "bus", "lorry", "motorbike", ...EXTRA_KINDS];
 
 // What makes each kind drive and look different. Lengths are the typical ones; each vehicle's own length is
 // this times a random factor in lenVar. The Intelligent Driver Model settings: accel and decel are comfortable
@@ -34,6 +45,7 @@ export type VehicleSpec = {
   hardBrake: number;
   headway: number;
   minGap: number;
+  vmax?: number; // m/s, the road speed it will not go above (cyclists)
 };
 export const VEHICLES: Record<VehicleKind, VehicleSpec> = {
   hatchback: { length: 4.3, width: 1.8, height: 1.4, lenVar: [0.9, 1.15], speed: [0.85, 1.15], accel: 1.6, decel: 2.5, hardBrake: 9, headway: 1.2, minGap: 2 },
@@ -42,7 +54,10 @@ export const VEHICLES: Record<VehicleKind, VehicleSpec> = {
   bus: { length: 10.6, width: 2.5, height: 4.3, lenVar: [0.97, 1.05], speed: [0.8, 0.95], accel: 1, decel: 2, hardBrake: 6, headway: 1.6, minGap: 2.5 },
   lorry: { length: 12, width: 2.5, height: 3.9, lenVar: [0.8, 1.15], speed: [0.8, 0.95], accel: 0.8, decel: 2, hardBrake: 6.5, headway: 1.8, minGap: 3 },
   motorbike: { length: 2.1, width: 0.8, height: 1.5, lenVar: [0.95, 1.05], speed: [0.95, 1.25], accel: 3, decel: 3.5, hardBrake: 9, headway: 1, minGap: 1.5 },
+  ...EXTRA_VEHICLES,
 };
+// The speed a vehicle of this kind is happy to drive on this road, before its driver's own speed factor.
+export const roadSpeed = (road: Road, kind: VehicleKind) => Math.min(road.speed, VEHICLES[kind].vmax ?? Infinity);
 export const CAR_LENGTH_M = VEHICLES.hatchback.length;
 
 // Relative weights of each kind on each road class, in VEHICLE_KINDS order: hatchback, saloon, van, bus, lorry,
@@ -58,8 +73,12 @@ const MIX: Record<string, readonly number[]> = {
   service: [47, 15, 31, 0, 0, 7],
 };
 
-// The kind of vehicle to spawn on a road of this class. r is a random number in [0, 1).
+// The kind of vehicle to spawn on a road of this class. r is a random number in [0, 1). A small share are the
+// extra kinds (cyclists, emergency vehicles), none of them on the roads that rule them out.
 export function pickKind(cls: string, r: number): VehicleKind {
+  const extra = extraShare(cls);
+  if (r < extra) return pickExtra(cls, r / extra) ?? "hatchback";
+  r = (r - extra) / (1 - extra);
   const w = MIX[cls] ?? MIX.minor;
   let total = 0;
   for (const x of w) total += x;
@@ -318,6 +337,11 @@ export function carPose(car: Car, out: Pose, dt = 0): Pose {
 // vehicle on a narrow road moves over as far as it must to keep clear of the centre line (and a bus does not
 // clip the kerb). Wide one-way roads: either lane. Narrow one-way roads: the middle.
 export function laneOffset(road: Road, lane: 1 | -1, width = 0): number {
+  // A cyclist (narrower than any motor vehicle) keeps to the kerb side of the lane, about a metre from the edge.
+  if (width > 0 && width < 0.7 && road.width >= 6) {
+    if (road.oneway === 0) return road.width / 2 - 1;
+    return road.width >= 11 ? (lane * road.width) / 2 - lane * 1 : 0;
+  }
   if (road.oneway === 0) {
     const centre = road.width / 4;
     const clear = width / 2 + 0.1; // its inner side stays this clear of the centre line
@@ -477,9 +501,11 @@ export class Traffic {
 
   private spawn(road: Road, canSpawn?: SpawnCheck): Car | null {
     const dir: 1 | -1 = road.oneway === 0 ? (this.rng() < 0.5 ? 1 : -1) : road.oneway;
-    const lane: 1 | -1 = this.rng() < 0.5 ? 1 : -1;
+    let lane: 1 | -1 = this.rng() < 0.5 ? 1 : -1;
     const s = this.rng() * road.length;
     const kind = pickKind(road.cls, this.rng());
+    if (kind === "cyclist") lane = 1; // keeps to the left
+    if (isEmergency(kind) && this.cars.filter((c) => isEmergency(c.kind)).length >= MAX_EMERGENCY) return null; // rare: a few at most
     const spec = VEHICLES[kind];
     const len = spec.length * (spec.lenVar[0] + this.rng() * (spec.lenVar[1] - spec.lenVar[0]));
     if (canSpawn) {
@@ -497,7 +523,7 @@ export class Traffic {
       road,
       s,
       dir,
-      v: road.speed * speedFactor * 0.6,
+      v: roadSpeed(road, kind) * speedFactor * 0.6,
       speedFactor,
       lane,
       offset: laneOffset(road, lane, spec.width),
@@ -590,7 +616,7 @@ export class Traffic {
     let sum = 0;
     for (const e of this.exits(car.road, car.dir)) {
       let lane = car.lane;
-      if (e.road.oneway !== 0 && e.road.width >= 11 && this.rng() < 0.2) lane = (lane * -1) as 1 | -1;
+      if (e.road.oneway !== 0 && e.road.width >= 11 && car.kind !== "cyclist" && this.rng() < 0.2) lane = (lane * -1) as 1 | -1;
       options.push({ road: e.road, i: e.i, dir: e.dir, lane, dot: e.dot });
       const w = ((e.dot + 1) ** 3 + 0.02) * (this.leadsNowhere(e.road, e.dir) ? DEAD_END_WEIGHT : 1);
       sum += w;
@@ -864,6 +890,8 @@ export class Traffic {
   }
 
   private boxWaiting = new Map<number, Car[]>(); // junction point key -> vehicles waiting for it, last step
+  // Pedestrians on a crossing: cars stop short of it (see trafficRoadUsers.ts). Set by the layer; none in tests.
+  crossings: CrossingSource | null = null;
 
   step(dt: number) {
     if (dt <= 0) return;
@@ -894,7 +922,7 @@ export class Traffic {
       const spec = VEHICLES[car.kind];
       if (car.next === undefined) car.next = this.choose(car);
       const remaining = car.dir === 1 ? car.road.length - car.s : car.s;
-      let v0 = car.road.speed * car.speedFactor;
+      let v0 = roadSpeed(car.road, car.kind) * car.speedFactor;
       let gap = Infinity;
       let leadV = 0;
       const ahead = i > 0 && cars[i - 1].key === car.key ? cars[i - 1] : null;
@@ -919,6 +947,13 @@ export class Traffic {
       } else {
         // Dead end: pull up at the end, as if behind a parked car there.
         gap = remaining - car.len / 2 + spec.minGap - DEAD_END_STOP_M;
+      }
+      if (this.crossings) {
+        const crossing = this.crossings.gapFor(car);
+        if (crossing < gap) {
+          gap = crossing;
+          leadV = 0;
+        }
       }
       if (car.leaving === undefined) {
         const box = this.boxGap(car, ahead, held, dt);
