@@ -176,8 +176,13 @@ export function createTrafficLayer(): TrafficLayer {
   let night = 0;
   let removed = false;
 
-  // Road cells: built once, kept (what a cell holds never changes, whichever map tiles it was read from).
-  const cellRoads = new Map<string, { roads: Road[]; used: number }>();
+  // Road cells: built once, kept (what a cell holds never changes, whichever map tiles it was read from). A cell
+  // only part loaded (zoomed in close, MapLibre loads small tiles near the camera, so the cells round the view
+  // are never fully loaded) is built from the part it has, and built again as more of it loads: road ids are
+  // stable, so vehicles carry on along the new copy (Traffic.setNetwork).
+  type Cell = { roads: Road[]; used: number; done: boolean; sig: string; ver: number };
+  const cellRoads = new Map<string, Cell>();
+  let cellVer = 0;
   const decoded = new Map<string, RoadFeature[]>(); // a map tile's road lines, read while building cells
   let netKey = "";
   let tilesArrived = true;
@@ -322,18 +327,36 @@ export function createTrafficLayer(): TrafficLayer {
     return out;
   }
 
-  // Builds missing cells from the loaded tiles, for at most BUILD_MS a frame so a busy area never stalls one.
-  // Returns true if some cells could still be built next frame.
+  // The loaded tiles inside a cell, when it is not fully loaded: smaller ones only (bigger ones would cover it),
+  // and none inside another that is also loaded, so no road is read twice.
+  function partSourcesFor(cell: TileId, loaded: Map<string, unknown>): TileId[] {
+    const inside: TileId[] = [];
+    for (const key of loaded.keys()) {
+      const [z, x, y] = key.split("/").map(Number);
+      if (z <= cell.z || z > MAX_SOURCE_Z || x >> (z - cell.z) !== cell.x || y >> (z - cell.z) !== cell.y) continue;
+      inside.push({ z, x, y });
+    }
+    const has = new Set(inside.map(tileKey));
+    return inside.filter((t) => {
+      for (let z = t.z - 1; z > cell.z; z--) if (has.has(tileKey({ z, x: t.x >> (t.z - z), y: t.y >> (t.z - z) }))) return false;
+      return true;
+    });
+  }
+
+  // Builds missing cells from the loaded tiles, for at most BUILD_MS a frame so a busy area never stalls one,
+  // and builds part-loaded ones again once more of them has loaded. Returns true if some cells could still be
+  // built next frame.
   function buildCells(missing: TileId[], start: number): boolean {
     const loaded = loadedTiles();
     let blocked = false;
     for (const cell of missing) {
       if (performance.now() - start > BUILD_MS) return true;
-      const sources = sourcesFor(cell, loaded);
-      if (!sources) {
-        blocked = true;
-        continue;
-      }
+      const full = sourcesFor(cell, loaded);
+      const sources = full ?? partSourcesFor(cell, loaded);
+      if (!full) blocked = true;
+      const sig = sources.map(tileKey).sort().join(" ");
+      const old = cellRoads.get(tileKey(cell));
+      if (!sources.length || (old && old.sig === sig)) continue;
       const features: RoadFeature[] = [];
       for (const t of sources) {
         const key = tileKey(t);
@@ -344,7 +367,7 @@ export function createTrafficLayer(): TrafficLayer {
         }
         for (const f of list) features.push(f);
       }
-      cellRoads.set(tileKey(cell), { roads: buildTileRoads(cell, features), used: start });
+      cellRoads.set(tileKey(cell), { roads: buildTileRoads(cell, features), used: start, done: !!full, sig, ver: ++cellVer });
     }
     // Read tiles are only needed while their cells are built; a later load brings them back.
     if (decoded.size > KEEP_DECODED) decoded.clear();
@@ -360,14 +383,17 @@ export function createTrafficLayer(): TrafficLayer {
     const r = viewRegion();
     region = { x: r.x, y: r.y, radiusM: r.radiusM };
     const cells = cellsFor(r);
-    const missing = cells.filter((c) => !cellRoads.has(tileKey(c)));
+    const missing = cells.filter((c) => !cellRoads.get(tileKey(c))?.done);
     waitingCells = missing.length > 0;
     let more = false;
     if (missing.length && tilesArrived) more = buildCells(missing, performance.now());
 
     const have = cells.map(tileKey).filter((k) => cellRoads.has(k));
     for (const k of have) cellRoads.get(k)!.used = now;
-    const key = have.sort().join(",");
+    const key = have
+      .sort()
+      .map((k) => `${k}@${cellRoads.get(k)!.ver}`)
+      .join(",");
     if (key !== netKey) {
       netKey = key;
       traffic.setNetwork(joinTiles(have.map((k) => cellRoads.get(k)!.roads)));

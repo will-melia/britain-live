@@ -163,6 +163,28 @@ test("cars hardly ever turn into a one-way road that leads nowhere, and one stuc
   assert.ok(shrank && lastScale < 0.2, "shrank away before it went");
 });
 
+test("two roads that cross with no shared point get one there, unless one is a bridge", () => {
+  // An east-west road and a north-south road crossing mid-segment: neither has a point at the crossing.
+  const ew = road(-0.1, -0.09);
+  const ns = north(-0.095, lat - 0.002, lat + 0.002, { oneway: 0 });
+  const net = buildNetwork([ew, ns]);
+  const refs = refsAt(net, mercX(-0.095), mercY(lat));
+  assert.equal(new Set(refs.map((r) => r.road)).size, 2, "both roads have a point at the crossing");
+  const bridged = buildNetwork([ew, { ...ns, brunnel: "bridge" }]);
+  assert.equal(refsAt(bridged, mercX(-0.095), mercY(lat)).length, 0, "a bridge passes over without a junction");
+});
+
+test("a wide one-way road with the other carriageway alongside gets one lane, so the two never overlap", () => {
+  const m = 1 / 111320;
+  const eastbound = road(-0.1, -0.09, { oneway: 1, cls: "primary" });
+  const westbound = { ...road(-0.1, -0.09, { oneway: -1, cls: "primary" }), coords: [[-0.1, lat + 7 * m], [-0.09, lat + 7 * m]] as [number, number][] };
+  const paired = buildNetwork([eastbound, westbound]);
+  for (const r of paired.roads) assert.ok(r.width < 11, "one lane each");
+  // On its own (no carriageway alongside) a wide one-way road keeps two lanes.
+  const alone = buildNetwork([eastbound]);
+  assert.ok(alone.roads[0].width >= 11);
+});
+
 test("cars keep to the left of the way they are heading", () => {
   const net = buildNetwork([road(-0.1, -0.09)]);
   const t = new Traffic(seeded());
@@ -679,6 +701,84 @@ test("two roads merging into one take turns without overlapping", () => {
   }
   assert.equal(order.length, 8, "every car got through");
   assert.equal(order.join(""), "WSWSWSWS", "the two lanes alternate");
+});
+
+// A crossroads: two roads cross at P (-0.095, lat). Each is one line passing through P, or, with split, two
+// lines that end and start there.
+const crossroads = (split: boolean, eastWest: Partial<RoadFeature> = {}) => {
+  const p: [number, number] = [-0.095, lat];
+  const ew = (coords: [number, number][]): RoadFeature => ({ cls: "minor", oneway: 1, ramp: 0, coords, tile: tileOf(-0.1, lat), ...eastWest });
+  const ns = (coords: [number, number][]): RoadFeature => ({ cls: "minor", oneway: 1, ramp: 0, coords, tile: tileOf(-0.1, lat) });
+  return buildNetwork(
+    split
+      ? [ew([[-0.1, lat], p]), ew([p, [-0.09, lat]]), ns([[-0.095, lat - 0.003], p]), ns([p, [-0.095, lat + 0.003]])]
+      : [ew([[-0.1, lat], p, [-0.09, lat]]), ns([[-0.095, lat - 0.003], p, [-0.095, lat + 0.003]])],
+  );
+};
+const hatch = (t: Traffic, id: number): Car => ({ ...t.cars[0], id, kind: "hatchback" as VehicleKind, offset: 0, boxes: undefined, waiting: undefined, boxWait: 0 });
+
+for (const split of [false, true]) {
+  test(`crossing streams take turns at a crossroads and never drive through each other (${split ? "roads end there" : "roads pass through"})`, () => {
+    const net = crossroads(split);
+    const t = new Traffic(seeded());
+    t.setNetwork(net, region);
+    const start = (r: (typeof net.roads)[number]) => r.xs[0] < mercX(-0.0999) || r.ys[0] > mercY(lat - 0.0029);
+    const eastIn = net.roads.find((r) => r.ys[0] === mercY(lat) && start(r))!;
+    const northIn = net.roads.find((r) => r.xs[0] === mercX(-0.095) && start(r))!;
+    const pEast = refsAt(net, mercX(-0.095), mercY(lat)).find((r) => r.road === eastIn)!;
+    const pNorth = refsAt(net, mercX(-0.095), mercY(lat)).find((r) => r.road === northIn)!;
+    // Five cars on each, 20 m apart, the leaders timed to reach the crossing together.
+    const east = Array.from({ length: 5 }, (_, k) => hatch(t, 3000 + k));
+    const north = Array.from({ length: 5 }, (_, k) => hatch(t, 3100 + k));
+    keepOnly(t, ...east, ...north);
+    east.forEach((c, k) => place(c, eastIn, eastIn.cum[pEast.i] - 40 - 20 * k, 9));
+    north.forEach((c, k) => place(c, northIn, northIn.cum[pNorth.i] - 40 - 20 * k, 9));
+    const a = newPose();
+    const b = newPose();
+    const crossed = new Set<Car>();
+    const past = (c: Car) => {
+      const pa = carPose(c, a);
+      return east.includes(c) ? pa.x > mercX(-0.095) + 4 * c.road.perM : pa.y < mercY(lat) - 4 * c.road.perM;
+    };
+    let closest = Infinity;
+    for (let i = 0; i < 1200 && crossed.size < 10; i++) {
+      t.step(0.05);
+      for (const e of east)
+        for (const n of north) {
+          carPose(e, a);
+          carPose(n, b);
+          closest = Math.min(closest, Math.hypot(a.x - b.x, a.y - b.y) / e.road.perM);
+        }
+      for (const c of [...east, ...north]) if (past(c)) crossed.add(c);
+    }
+    // Two hatchbacks crossing at right angles touch once their middles are within about 3 m.
+    assert.ok(closest > 3.2, `two crossing cars came within ${closest.toFixed(1)} m of each other`);
+    assert.equal(crossed.size, 10, "every car got across");
+  });
+}
+
+test("opposite streams on a two-way road keep flowing through a junction: they do not cross", () => {
+  const net = crossroads(false, { oneway: 0, cls: "tertiary" });
+  const t = new Traffic(seeded());
+  t.setNetwork(net, region);
+  const mainRoad = net.roads.find((r) => r.cls === "tertiary")!;
+  const pI = refsAt(net, mercX(-0.095), mercY(lat)).find((r) => r.road === mainRoad)!;
+  const at = mainRoad.cum[pI.i];
+  const eastbound = Array.from({ length: 3 }, (_, k) => hatch(t, 4000 + k));
+  const westbound = Array.from({ length: 3 }, (_, k) => hatch(t, 4100 + k));
+  keepOnly(t, ...eastbound, ...westbound);
+  eastbound.forEach((c, k) => place(c, mainRoad, at - 40 - 25 * k, 12));
+  westbound.forEach((c, k) => {
+    place(c, mainRoad, at + 40 + 25 * k, 12);
+    c.dir = -1;
+  });
+  for (const c of t.cars) c.offset = laneOffset(mainRoad, 1, VEHICLES.hatchback.width);
+  let slowest = Infinity;
+  for (let i = 0; i < 160; i++) {
+    t.step(0.05);
+    for (const c of t.cars) slowest = Math.min(slowest, c.v);
+  }
+  assert.ok(slowest > 9, `a car slowed to ${slowest.toFixed(1)} m/s for the other stream`);
 });
 
 test("brakeOn has hysteresis: hard braking lights it, a light touch keeps it, easing off lets it go", () => {

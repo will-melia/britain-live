@@ -9,9 +9,10 @@
 // priority rules and no signals or road signs: a car joining a road part way along it gives way, waiting at
 // the line until the traffic on that road is GIVE_WAY_S seconds off (and taking a smaller gap after
 // MAX_WAIT_S, so nothing locks up for good). Cars from different roads joining the same lane within CLAIM_M
-// of the junction zip-merge: the one nearest the junction goes first and the rest fall in behind.
+// of the junction zip-merge: the one nearest the junction goes first and the rest fall in behind. Vehicles
+// whose paths cross at a junction take turns through its box (see BOX_MIN_R), so none drive through another.
 
-import { emptyNetwork, latOf, lonOf, refsAt, type Network, type Road } from "./trafficNetwork.ts";
+import { emptyNetwork, latOf, lonOf, nodeKey, refsAt, type Network, type Road } from "./trafficNetwork.ts";
 
 export const MAX_CARS = 700;
 
@@ -120,10 +121,41 @@ const DEAD_END_STOP_M = 1; // a car at a dead end turns round this far from the 
 const CLAIM_M = 30; // within this of a junction a car checks who else is joining the same lane
 const GIVE_WAY_S = 2.5; // a car joining a road waits for traffic on it this many seconds off
 const MAX_WAIT_S = 8; // then takes a smaller gap, so nothing locks up for good
+// Junction boxes. Where three or more road arms meet, vehicles whose paths cross take turns: each one
+// reserves the box once it is within comfortable braking distance of the line (BOX_MIN_R or half the widest
+// road there, back from the middle), and gets it only if no vehicle holding it has a path that comes within
+// their half-widths plus BOX_CLEAR_M of its own. Vehicles in the same lane follow each other through; opposite
+// streams on a two-way road do not conflict, so they keep flowing; vehicles merging into one lane zip-merge
+// (claimEntries) as before. A vehicle that has waited BOX_PATIENCE_S goes before newer arrivals that would
+// cross it, and after BOX_FORCE_S it goes anyway, so nothing locks up.
+const BOX_MIN_R = 3;
+const BOX_CLEAR_M = 0.5;
+const BOX_PATIENCE_S = 6;
+const BOX_FORCE_S = 20;
 export const LEAVE_S = 0.5; // a vehicle stuck at the end of a one-way road shrinks away over this long
 const DEAD_END_WEIGHT = 0.01; // how much less likely a turn into a one-way road with no way out is
 
 export type Next = { road: Road; i: number; dir: 1 | -1; lane: 1 | -1; dot: number };
+
+// A vehicle's way through one junction box: its path as two straight pieces A-M-B, in metres from the junction
+// point (x east, y south), how wide it is, which lane it comes from, and where it is clear of the box again.
+export type BoxPath = {
+  key: number; // the junction point
+  inKey: number; // the lane it arrives in: vehicles from one lane never conflict, they queue
+  outKey: number; // the lane it leaves in: vehicles merging into one lane zip-merge (claimEntries), not take turns here
+  r: number; // the box's radius, metres
+  ax: number;
+  ay: number;
+  mx: number;
+  my: number;
+  bx: number;
+  by: number;
+  w: number;
+  next: Next | null; // the turn it is for (null: straight on along its own road)
+  inRoad: Road;
+  outRoad: Road;
+  outProg: number; // the junction point along outRoad, as s * dir there
+};
 type Prev = { road: Road; s: number; dir: 1 | -1; entry: number }; // entry: where it joined the current road
 
 export type Car = {
@@ -153,6 +185,9 @@ export type Car = {
   braking: boolean; // the brake is on (with a little hysteresis, see brakeOn)
   brake: number; // brake light level 0..1, eased so it fades and does not pop
   leaving?: number; // seconds left before it is removed (stuck at the end of a one-way road), shrinking away
+  boxes?: BoxPath[]; // junction boxes it holds, until it is clear of each
+  waiting?: BoxPath; // the box it is waiting for
+  boxWait?: number; // seconds it has waited for it
 };
 
 export type Rng = () => number;
@@ -302,6 +337,42 @@ function cornerSpeed(dot: number, distM: number, decel: number): number {
   return Math.sqrt(corner * corner + 2 * decel * Math.max(0, distM));
 }
 
+// The shortest distance between segments p1-p2 and q1-q2 (0 if they cross).
+function segmentGap(p1x: number, p1y: number, p2x: number, p2y: number, q1x: number, q1y: number, q2x: number, q2y: number) {
+  const cross = (ax: number, ay: number, bx: number, by: number, cx: number, cy: number) => (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+  const d1 = cross(q1x, q1y, q2x, q2y, p1x, p1y);
+  const d2 = cross(q1x, q1y, q2x, q2y, p2x, p2y);
+  const d3 = cross(p1x, p1y, p2x, p2y, q1x, q1y);
+  const d4 = cross(p1x, p1y, p2x, p2y, q2x, q2y);
+  if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) return 0;
+  const toSeg = (px: number, py: number, ax: number, ay: number, bx: number, by: number) => {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const l2 = dx * dx + dy * dy;
+    const t = l2 ? Math.min(1, Math.max(0, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0;
+    return Math.hypot(ax + dx * t - px, ay + dy * t - py);
+  };
+  return Math.min(
+    toSeg(p1x, p1y, q1x, q1y, q2x, q2y),
+    toSeg(p2x, p2y, q1x, q1y, q2x, q2y),
+    toSeg(q1x, q1y, p1x, p1y, p2x, p2y),
+    toSeg(q2x, q2y, p1x, p1y, p2x, p2y),
+  );
+}
+
+// Do two paths through the same box cross (come within their half-widths and BOX_CLEAR_M)? Vehicles from the
+// same lane never conflict: they queue. Nor do vehicles going into the same lane: they zip-merge as they join it.
+export function conflict(a: BoxPath, b: BoxPath): boolean {
+  if (a.inKey === b.inKey || a.outKey === b.outKey) return false;
+  const need = (a.w + b.w) / 2 + BOX_CLEAR_M;
+  const pa = [a.ax, a.ay, a.mx, a.my, a.bx, a.by];
+  const pb = [b.ax, b.ay, b.mx, b.my, b.bx, b.by];
+  for (let i = 0; i < 4; i += 2)
+    for (let k = 0; k < 4; k += 2)
+      if (segmentGap(pa[i], pa[i + 1], pa[i + 2], pa[i + 3], pb[k], pb[k + 1], pb[k + 2], pb[k + 3]) < need) return true;
+  return false;
+}
+
 export class Traffic {
   cars: Car[] = [];
   net: Network = emptyNetwork();
@@ -311,6 +382,8 @@ export class Traffic {
   private claims = new Map<number, { car: Car; remaining: number }>(); // junction entry -> car nearest it
   private filled = false; // the view has had its first full set of cars
   private noWayOut = new Map<number, boolean>(); // road n * 2 + direction -> a one-way road that leads nowhere
+  private boxR = new Map<number, number>(); // junction point key -> box radius in metres (0: not a junction)
+  private roadJunctions = new Map<number, number[]>(); // road n -> its inner vertices that are junctions
 
   constructor(rng: Rng = Math.random) {
     this.rng = rng;
@@ -321,12 +394,39 @@ export class Traffic {
   setNetwork(net: Network, region?: Region, canSpawn?: SpawnCheck) {
     this.net = net;
     this.noWayOut.clear();
-    const has = (r: Road) => net.byId.get(r.id) === r;
+    this.boxR.clear();
+    this.roadJunctions.clear();
+    // The road in the new network: the same object, or the same road built again (same id, same length).
+    const inNet = (r: Road): Road | null => {
+      const n = net.byId.get(r.id);
+      return n && (n === r || Math.abs(n.length - r.length) < 0.05) ? n : null;
+    };
     this.cars = this.cars.filter((car) => {
-      if (!has(car.road)) return false;
-      if (car.next && !has(car.next.road)) car.next = undefined;
+      const road = inNet(car.road);
+      if (!road) return false;
+      car.road = road;
+      if (car.next) {
+        const n = inNet(car.next.road);
+        if (n) car.next = { ...car.next, road: n };
+        else car.next = undefined;
+      }
       if (car.next === null) car.next = undefined; // a tile may have arrived beyond the dead end
-      if (car.prev && !has(car.prev.road)) car.prev = undefined;
+      if (car.prev) {
+        const p = inNet(car.prev.road);
+        if (p) car.prev = { ...car.prev, road: p };
+        else car.prev = undefined;
+      }
+      if (car.boxes) {
+        const kept: BoxPath[] = [];
+        for (const b of car.boxes) {
+          const inRoad = inNet(b.inRoad);
+          const outRoad = inNet(b.outRoad);
+          // A turn it no longer has a way onto is asked for again.
+          if (inRoad && outRoad && (!b.next || car.next)) kept.push({ ...b, inRoad, outRoad, next: b.next ? car.next! : null });
+        }
+        car.boxes = kept.length ? kept : undefined;
+      }
+      car.waiting = undefined;
       return true;
     });
     if (region) this.maintain(region, canSpawn);
@@ -591,12 +691,202 @@ export class Traffic {
     return gap === Infinity ? null : { gap, v };
   }
 
+  // The box radius at a point, or 0 if fewer than three road arms meet there (a road end is one arm, a road
+  // passing through two).
+  private boxRadius(x: number, y: number): number {
+    const key = nodeKey(x, y);
+    let r = this.boxR.get(key);
+    if (r !== undefined) return r;
+    let arms = 0;
+    let width = 0;
+    for (const ref of refsAt(this.net, x, y)) {
+      arms += ref.i > 0 && ref.i < ref.road.cum.length - 1 ? 2 : 1;
+      width = Math.max(width, ref.road.width);
+    }
+    r = arms >= 3 ? Math.max(BOX_MIN_R, width / 2) : 0;
+    this.boxR.set(key, r);
+    return r;
+  }
+
+  // The inner vertices of a road where other roads meet it.
+  private junctionsOn(road: Road): number[] {
+    let list = this.roadJunctions.get(road.n);
+    if (!list) {
+      list = [];
+      for (let i = 1; i < road.cum.length - 1; i++) if (this.boxRadius(road.xs[i], road.ys[i]) > 0) list.push(i);
+      this.roadJunctions.set(road.n, list);
+    }
+    return list;
+  }
+
+  // The next junction point ahead of the car's middle: an inner vertex of its road, or the end it is heading
+  // for. Its distance from the car's middle, and the vertex.
+  private nextJunction(car: Car): { i: number; atEnd: boolean; dist: number; r: number } | null {
+    const { road, dir, s } = car;
+    const list = this.junctionsOn(road);
+    if (dir === 1) {
+      for (const i of list) if (road.cum[i] > s) return { i, atEnd: false, dist: road.cum[i] - s, r: this.boxR.get(nodeKey(road.xs[i], road.ys[i]))! };
+    } else {
+      for (let k = list.length - 1; k >= 0; k--) {
+        const i = list[k];
+        if (road.cum[i] < s) return { i, atEnd: false, dist: s - road.cum[i], r: this.boxR.get(nodeKey(road.xs[i], road.ys[i]))! };
+      }
+    }
+    const end = dir === 1 ? road.cum.length - 1 : 0;
+    const r = this.boxRadius(road.xs[end], road.ys[end]);
+    return r > 0 ? { i: end, atEnd: true, dist: dir === 1 ? road.length - s : s, r } : null;
+  }
+
+  // The car's path through the box at vertex i of its road: on along its road, or off the end onto car.next.
+  private boxPath(car: Car, i: number, atEnd: boolean, r: number): BoxPath | null {
+    const { road, dir } = car;
+    const p = i - dir;
+    let hx = road.xs[i] - road.xs[p];
+    let hy = road.ys[i] - road.ys[p];
+    let l = Math.hypot(hx, hy) || 1;
+    hx /= l;
+    hy /= l;
+    let ox: number;
+    let oy: number;
+    let offOut: number;
+    let outRoad = road;
+    let outProg = road.cum[i] * dir;
+    const width = VEHICLES[car.kind].width;
+    if (atEnd) {
+      const n = car.next;
+      if (!n) return null;
+      const j = n.i + n.dir;
+      ox = n.road.xs[j] - n.road.xs[n.i];
+      oy = n.road.ys[j] - n.road.ys[n.i];
+      offOut = laneOffset(n.road, n.lane, width);
+      outRoad = n.road;
+      outProg = n.road.cum[n.i] * n.dir;
+    } else {
+      ox = road.xs[i + dir] - road.xs[i];
+      oy = road.ys[i + dir] - road.ys[i];
+      offOut = car.offset;
+    }
+    l = Math.hypot(ox, oy) || 1;
+    ox /= l;
+    oy /= l;
+    const off = car.offset;
+    // Left of a heading (fx, fy), in x-east, y-south space, is (fy, -fx).
+    return {
+      key: nodeKey(road.xs[i], road.ys[i]),
+      inKey: laneKey(road, dir, car.lane),
+      outKey: atEnd ? laneKey(car.next!.road, car.next!.dir, car.next!.lane) : laneKey(road, dir, car.lane),
+      r,
+      ax: -hx * r + hy * off,
+      ay: -hy * r - hx * off,
+      mx: (hy * off + oy * offOut) / 2,
+      my: (-hx * off - ox * offOut) / 2,
+      bx: ox * r + oy * offOut,
+      by: oy * r - ox * offOut,
+      w: width,
+      next: atEnd ? car.next! : null,
+      inRoad: road,
+      outRoad,
+      outProg,
+    };
+  }
+
+  // Drops the boxes a car is clear of: its back is past the box on the road out, or it has moved on.
+  private releaseBoxes(car: Car) {
+    if (!car.boxes) return;
+    car.boxes = car.boxes.filter((b) => {
+      if (car.road === b.outRoad && car.road !== b.inRoad) return car.s * car.dir - car.len / 2 < b.outProg + b.r;
+      if (car.road === b.inRoad) {
+        if (b.next) return car.next === b.next; // still before the end, on the same turn
+        return car.s * car.dir - car.len / 2 < b.outProg + b.r;
+      }
+      return false;
+    });
+    if (!car.boxes.length) car.boxes = undefined;
+  }
+
+  // How far ahead the car must stop for a junction box it may not enter yet (as a gap to a stopped vehicle at
+  // the line), or null if it may go on. Reserves the box when it can.
+  private boxGap(car: Car, ahead: Car | null, held: Map<number, { car: Car; path: BoxPath }[]>, dt: number): number | null {
+    const j = this.nextJunction(car);
+    if (!j) {
+      car.waiting = undefined;
+      return null;
+    }
+    const spec = VEHICLES[car.kind];
+    const line = j.dist - car.len / 2 - j.r; // from its front to the line
+    const reach = (car.v * car.v) / (2 * spec.decel) + car.v * 0.5 + 3;
+    if (line > reach) {
+      car.waiting = undefined;
+      return null;
+    }
+    const key = nodeKey(car.road.xs[j.i], car.road.ys[j.i]);
+    if (car.boxes?.some((b) => b.key === key && b.inRoad === car.road)) return null; // already has it
+    // Behind a vehicle in its lane that has not got this box yet: that one asks first.
+    if (ahead && (ahead.s - car.road.cum[j.i]) * car.dir < 0 && !ahead.boxes?.some((b) => b.key === key)) {
+      car.waiting = undefined;
+      return null;
+    }
+    const path = car.waiting?.key === key && car.waiting.next === (j.atEnd ? car.next : null) ? car.waiting : this.boxPath(car, j.i, j.atEnd, j.r);
+    if (!path) return null;
+    // Already over the line without ever asking (it was placed there, or the roads changed under it): it is in.
+    let go = line < 0 && car.waiting === undefined;
+    if (!go) {
+      go = true;
+      for (const h of held.get(key) ?? []) if (h.car !== car && conflict(path, h.path)) go = false;
+      if (go && j.atEnd && car.next) {
+        // Not into a jam on the road out: it would sit in the box and block it.
+        const n = car.next;
+        const entry = n.road.cum[n.i] * n.dir;
+        const lead = this.rearmostAhead(laneKey(n.road, n.dir, n.lane), entry, car);
+        if (lead && lead.v < 2 && lead.prog - entry - lead.len / 2 < car.len + spec.minGap + 1) {
+          car.waiting = undefined;
+          return line + spec.minGap - 0.3;
+        }
+      }
+      // A vehicle that has waited a while goes before newer arrivals that would cross it.
+      if (go)
+        for (const w of this.boxWaiting.get(key) ?? [])
+          if (w !== car && (w.boxWait ?? 0) > BOX_PATIENCE_S && (w.boxWait ?? 0) > (car.boxWait ?? 0) && w.waiting && conflict(path, w.waiting)) go = false;
+      if (!go && (car.boxWait ?? 0) > BOX_FORCE_S) go = true;
+    }
+    if (go) {
+      (car.boxes ??= []).push(path);
+      const list = held.get(key);
+      if (list) list.push({ car, path });
+      else held.set(key, [{ car, path }]);
+      car.waiting = undefined;
+      car.boxWait = 0;
+      return null;
+    }
+    car.waiting = path;
+    car.boxWait = (car.boxWait ?? 0) + dt;
+    return line + spec.minGap - 0.3;
+  }
+
+  private boxWaiting = new Map<number, Car[]>(); // junction point key -> vehicles waiting for it, last step
+
   step(dt: number) {
     if (dt <= 0) return;
     this.sort();
     this.claimEntries();
     const cars = this.cars;
     let dead: Set<Car> | null = null;
+    // Who holds and who waits for each junction box, from the end of the last step.
+    const held = new Map<number, { car: Car; path: BoxPath }[]>();
+    this.boxWaiting.clear();
+    for (const car of cars) {
+      this.releaseBoxes(car);
+      for (const path of car.boxes ?? []) {
+        const list = held.get(path.key);
+        if (list) list.push({ car, path });
+        else held.set(path.key, [{ car, path }]);
+      }
+      if (car.waiting) {
+        const list = this.boxWaiting.get(car.waiting.key);
+        if (list) list.push(car);
+        else this.boxWaiting.set(car.waiting.key, [car]);
+      }
+    }
 
     // Speeds, from the positions at the start of the step.
     for (let i = 0; i < cars.length; i++) {
@@ -629,6 +919,13 @@ export class Traffic {
       } else {
         // Dead end: pull up at the end, as if behind a parked car there.
         gap = remaining - car.len / 2 + spec.minGap - DEAD_END_STOP_M;
+      }
+      if (car.leaving === undefined) {
+        const box = this.boxGap(car, ahead, held, dt);
+        if (box !== null && box < gap) {
+          gap = box;
+          leadV = 0;
+        }
       }
       const sStar = spec.minGap + Math.max(0, car.v * spec.headway + (car.v * (car.v - leadV)) / (2 * Math.sqrt(spec.accel * spec.decel)));
       const free = 1 - (car.v / Math.max(v0, 0.1)) ** 4;
@@ -711,6 +1008,8 @@ export class Traffic {
   }
 
   private turnRound(car: Car) {
+    car.boxes = undefined;
+    car.waiting = undefined;
     this.shift(car, () => {
       car.dir = (car.dir * -1) as 1 | -1;
       car.prev = undefined;

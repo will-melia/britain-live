@@ -54,6 +54,9 @@ const ON_VERTEX_M = 0.5;
 // Tiles also split some junctions in two: the roads coming in end at one point and the roads going on start
 // a metre or two away (seen at Trafalgar Square, 1.1 to 1.9 m). Road ends this close together are one junction.
 const SPLIT_JUNCTION_M = 2.5;
+// A wide one-way road with the other way's carriageway this close alongside is one half of a dual carriageway:
+// its line is the middle of that half, not of the whole road, so it gets one lane, not two.
+const PAIRED_M = 15;
 
 export const ROAD_CLASSES = Object.keys(CLASSES);
 
@@ -317,7 +320,110 @@ function joinSplitJunctions(lines: Line[], perM: number, rect: Rect) {
   }
 }
 
+// Two roads that cross on the flat must meet there: tiles sometimes leave out the shared point, and then
+// vehicles on the two drive through each other with no junction to take turns at. Where two lines cross and
+// neither is a bridge, both get a point at the crossing.
+function joinCrossings(lines: Line[], perM: number) {
+  const G = 20 * perM;
+  const grid = new Map<number, number[]>(); // packed line*65536+segment
+  const gkey = (gx: number, gy: number) => gx * 1048576 + gy;
+  const inserts = new Map<number, { seg: number; t: number; p: Pt }[]>();
+  const seen = new Set<string>();
+  lines.forEach((l, li) => {
+    if (l.f.brunnel === "bridge") return;
+    for (let i = 0; i + 1 < l.pts.length; i++) {
+      const [ax, ay] = l.pts[i];
+      const [bx, by] = l.pts[i + 1];
+      const gx0 = Math.floor(Math.min(ax, bx) / G);
+      const gx1 = Math.floor(Math.max(ax, bx) / G);
+      const gy0 = Math.floor(Math.min(ay, by) / G);
+      const gy1 = Math.floor(Math.max(ay, by) / G);
+      if ((gx1 - gx0 + 1) * (gy1 - gy0 + 1) > 400) continue;
+      for (let gx = gx0; gx <= gx1; gx++)
+        for (let gy = gy0; gy <= gy1; gy++) {
+          const k = gkey(gx, gy);
+          const list = grid.get(k) ?? [];
+          for (const v of list) {
+            const lj = Math.floor(v / 65536);
+            const sj = v % 65536;
+            if (lj === li || seen.has(`${v}/${li * 65536 + i}`)) continue;
+            seen.add(`${v}/${li * 65536 + i}`);
+            const [cx, cy] = lines[lj].pts[sj];
+            const [dx, dy] = lines[lj].pts[sj + 1];
+            const den = (bx - ax) * (dy - cy) - (by - ay) * (dx - cx);
+            if (!den) continue;
+            const t = ((cx - ax) * (dy - cy) - (cy - ay) * (dx - cx)) / den;
+            const u = ((cx - ax) * (by - ay) - (cy - ay) * (bx - ax)) / den;
+            // Strictly inside both: a crossing at a corner of either is already a shared point or a loose end.
+            const eps = 1e-6;
+            if (t <= eps || t >= 1 - eps || u <= eps || u >= 1 - eps) continue;
+            const p: Pt = [ax + (bx - ax) * t, ay + (by - ay) * t];
+            for (const [line, seg, at] of [[li, i, t], [lj, sj, u]] as const) {
+              const list2 = inserts.get(line) ?? [];
+              list2.push({ seg, t: at, p });
+              inserts.set(line, list2);
+            }
+          }
+          list.push(li * 65536 + i);
+          grid.set(k, list);
+        }
+    }
+  });
+  for (const [li, list] of inserts) {
+    list.sort((a, b) => b.seg - a.seg || b.t - a.t);
+    for (const ins of list) lines[li].pts.splice(ins.seg + 1, 0, ins.p);
+  }
+}
+
+// Gives a wide one-way road one lane when the other way's carriageway runs close alongside it (see PAIRED_M):
+// with two lanes, its inner one lay across the other carriageway's, and vehicles going opposite ways met
+// head on (seen on the Strand, carriageways 7 m apart). Measured from the road's middle.
+function narrowPairedCarriageways(roads: Road[]) {
+  const mid: [number, number] = [0, 0];
+  for (const r of roads) {
+    if (r.oneway === 0 || r.width < 11) continue;
+    const h = r.length / 2;
+    let k = 1;
+    while (k < r.cum.length - 1 && r.cum[k] < h) k++;
+    const t = (h - r.cum[k - 1]) / (r.cum[k] - r.cum[k - 1] || 1);
+    mid[0] = r.xs[k - 1] + (r.xs[k] - r.xs[k - 1]) * t;
+    mid[1] = r.ys[k - 1] + (r.ys[k] - r.ys[k - 1]) * t;
+    const fx = (r.xs[k] - r.xs[k - 1]) * r.oneway;
+    const fy = (r.ys[k] - r.ys[k - 1]) * r.oneway;
+    const reach = PAIRED_M * r.perM;
+    let nearest = Infinity;
+    for (const o of roads) {
+      if (o === r || o.oneway === 0) continue;
+      const [x0, y0, x1, y1] = o.box;
+      if (mid[0] < x0 - reach || mid[0] > x1 + reach || mid[1] < y0 - reach || mid[1] > y1 + reach) continue;
+      for (let i = 0; i + 1 < o.xs.length; i++) {
+        const dx = o.xs[i + 1] - o.xs[i];
+        const dy = o.ys[i + 1] - o.ys[i];
+        const l2 = dx * dx + dy * dy;
+        if (!l2) continue;
+        // The other way: its direction of travel against this one's.
+        if ((dx * fx + dy * fy) * o.oneway >= -0.7 * Math.sqrt(l2 * (fx * fx + fy * fy))) continue;
+        const u = Math.min(1, Math.max(0, ((mid[0] - o.xs[i]) * dx + (mid[1] - o.ys[i]) * dy) / l2));
+        const d = Math.hypot(o.xs[i] + dx * u - mid[0], o.ys[i] + dy * u - mid[1]) / r.perM;
+        if (d < nearest) nearest = d;
+      }
+    }
+    if (nearest <= PAIRED_M) r.width = Math.min(r.width, 10.9);
+  }
+}
+
 let nextRoadN = 1;
+
+// A road's id: its cell, its two ends and its length. The same road gets the same id when its cell is built
+// again from more tiles (cells near the edge of the loaded map are built in part first), so the vehicles on it
+// carry on along the new copy.
+function roadId(cell: string, xs: Float64Array, ys: Float64Array, length: number, seen: Map<string, number>): string {
+  const n = xs.length - 1;
+  const base = `${cell}/${nodeKey(xs[0], ys[0])}/${nodeKey(xs[n], ys[n])}/${Math.round(length * 10)}`;
+  const count = seen.get(base) ?? 0;
+  seen.set(base, count + 1);
+  return count ? `${base}#${count}` : base;
+}
 
 // The roads of one tile (a "cell"): clipped to it, junctions repaired. Built once per cell and kept. The
 // features may come from the cell's own map tile, from a bigger tile it lies in, or from several smaller ones
@@ -343,9 +449,11 @@ export function buildTileRoads(tile: TileId, features: RoadFeature[]): Road[] {
   const perM = unitsPerMetre((rect.y0 + rect.y1) / 2);
   joinLooseEnds(lines, perM);
   joinSplitJunctions(lines, perM, rect);
+  joinCrossings(lines, perM);
 
   const roads: Road[] = [];
-  lines.forEach(({ pts, f, s }, k) => {
+  const ids = new Map<string, number>();
+  lines.forEach(({ pts, f, s }) => {
     // Drop repeated points (a join can land on a neighbour).
     const clean: Pt[] = [];
     for (const p of pts) {
@@ -374,7 +482,7 @@ export function buildTileRoads(tile: TileId, features: RoadFeature[]): Road[] {
       if (ys[i] > y1) y1 = ys[i];
     }
     roads.push({
-      id: `${key}/${k}`,
+      id: roadId(key, xs, ys, length, ids),
       n: nextRoadN++,
       cls: f.cls,
       xs,
@@ -389,6 +497,7 @@ export function buildTileRoads(tile: TileId, features: RoadFeature[]): Road[] {
       box: [x0, y0, x1, y1],
     });
   });
+  narrowPairedCarriageways(roads);
   return roads;
 }
 
