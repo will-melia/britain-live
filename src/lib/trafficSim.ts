@@ -5,14 +5,23 @@
 //
 // Each car picks the road it will take at the end of the one it is on as soon as it joins it, so it can see
 // the queue on that road, slow for the corner, and turn smoothly onto it. Speed follows the Intelligent
-// Driver Model: smooth starts and stops, and no car drives into the one in front. Junctions have simple
-// priority rules and no signals or road signs: a car joining a road part way along it gives way, waiting at
-// the line until the traffic on that road is GIVE_WAY_S seconds off (and taking a smaller gap after
-// MAX_WAIT_S, so nothing locks up for good). Cars from different roads joining the same lane within CLAIM_M
-// of the junction zip-merge: the one nearest the junction goes first and the rest fall in behind. Vehicles
-// whose paths cross at a junction take turns through its box (see BOX_MIN_R), so none drive through another.
+// Driver Model: smooth starts and stops, and no car drives into the one in front. Junctions follow these rules:
+// - A car joining a road part way along it gives way, waiting at the line until the traffic on that road is
+//   GIVE_WAY_S seconds off (and taking a smaller gap after MAX_WAIT_S, so nothing locks up for good). Cars from
+//   different roads joining the same lane within CLAIM_M of the junction zip-merge: the one nearest the
+//   junction goes first and the rest fall in behind.
+// - Vehicles whose paths cross at a junction take turns through its box (see BOX_MIN_R), so none drive through
+//   another. This is the basic rule everywhere; the two below only hold cars back before it.
+// - Traffic lights (trafficJunctions.ts decides which junctions have them, from the road classes): a car stops
+//   at the stop line on red or amber unless it is too close to stop comfortably, and goes on green. Red and
+//   amber follow a fixed cycle read off a shared clock (Traffic.setClock), the same for every visitor and
+//   whatever the frame rate. A car that has stood a long time at a red goes anyway, so nothing locks up.
+// - Signs: where a minor road meets a better one, its cars give way (or stop first, at a STOP sign) and enter
+//   the box only when no conflicting main road car is within a few seconds of it, until they have waited
+//   MAX_WAIT_S; main road cars never wait for them. Junctions of roads of one class have no sign.
 
 import { emptyNetwork, latOf, lonOf, nodeKey, refsAt, type Network, type Road } from "./trafficNetwork.ts";
+import { DUTY_STOP, DUTY_YIELD, JunctionControl, type Junction, type SignState } from "./trafficJunctions.ts";
 
 export const MAX_CARS = 700;
 
@@ -188,6 +197,7 @@ export type Car = {
   boxes?: BoxPath[]; // junction boxes it holds, until it is clear of each
   waiting?: BoxPath; // the box it is waiting for
   boxWait?: number; // seconds it has waited for it
+  sign?: SignState; // what it has decided about the signal or sign at the junction it is heading for
 };
 
 export type Rng = () => number;
@@ -384,6 +394,18 @@ export class Traffic {
   private noWayOut = new Map<number, boolean>(); // road n * 2 + direction -> a one-way road that leads nowhere
   private boxR = new Map<number, number>(); // junction point key -> box radius in metres (0: not a junction)
   private roadJunctions = new Map<number, number[]>(); // road n -> its inner vertices that are junctions
+  readonly control = new JunctionControl(); // traffic lights, give way lines and STOP signs
+
+  // Sets the shared clock (seconds) the traffic lights run on: the layer gives wall time, so every visitor sees
+  // the same lights. The clock then moves on by each step's dt.
+  setClock(seconds: number) {
+    this.control.time = seconds;
+  }
+
+  // The junctions with lights or signs in the current network, for drawing.
+  junctions(): Junction[] {
+    return this.control.all();
+  }
 
   constructor(rng: Rng = Math.random) {
     this.rng = rng;
@@ -396,6 +418,7 @@ export class Traffic {
     this.noWayOut.clear();
     this.boxR.clear();
     this.roadJunctions.clear();
+    this.control.setNetwork(net);
     // The road in the new network: the same object, or the same road built again (same id, same length).
     const inNet = (r: Road): Road | null => {
       const n = net.byId.get(r.id);
@@ -815,11 +838,25 @@ export class Traffic {
     const spec = VEHICLES[car.kind];
     const line = j.dist - car.len / 2 - j.r; // from its front to the line
     const reach = (car.v * car.v) / (2 * spec.decel) + car.v * 0.5 + 3;
+    const key = nodeKey(car.road.xs[j.i], car.road.ys[j.i]);
+    // Lights and signs: a stop at the line, or (give way) a duty to wait for main road traffic below.
+    const duty = this.control.duty(car, j.i, j.atEnd, j.r, line, dt, spec.hardBrake);
+    if (duty === DUTY_STOP) {
+      // Held back: whatever turn it had reserved is given up, so the others can use the box meanwhile.
+      if (car.boxes) {
+        car.boxes = car.boxes.filter((b) => !(b.key === key && b.inRoad === car.road));
+        if (!car.boxes.length) car.boxes = undefined;
+      }
+      const list = held.get(key);
+      const at = list ? list.findIndex((h) => h.car === car) : -1;
+      if (list && at >= 0) list.splice(at, 1);
+      car.waiting = undefined;
+      return line + spec.minGap - 0.3;
+    }
     if (line > reach) {
       car.waiting = undefined;
       return null;
     }
-    const key = nodeKey(car.road.xs[j.i], car.road.ys[j.i]);
     if (car.boxes?.some((b) => b.key === key && b.inRoad === car.road)) return null; // already has it
     // Behind a vehicle in its lane that has not got this box yet: that one asks first.
     if (ahead && (ahead.s - car.road.cum[j.i]) * car.dir < 0 && !ahead.boxes?.some((b) => b.key === key)) {
@@ -841,6 +878,14 @@ export class Traffic {
         if (lead && lead.v < 2 && lead.prog - entry - lead.len / 2 < car.len + spec.minGap + 1) {
           car.waiting = undefined;
           return line + spec.minGap - 0.3;
+        }
+      }
+      // A car giving way waits while a main road car that would cross it is coming up (until it has waited long).
+      if (go && duty === DUTY_YIELD && (car.boxWait ?? 0) < MAX_WAIT_S) {
+        for (const a of this.control.priorityCars(key)) {
+          if (a.car === car) continue;
+          const ap = a.car.boxes?.find((b) => b.key === key) ?? (a.car.next !== undefined ? this.boxPath(a.car, a.i, a.atEnd, a.r) : null);
+          if (ap && conflict(path, ap)) go = false;
         }
       }
       // A vehicle that has waited a while goes before newer arrivals that would cross it.
@@ -867,6 +912,7 @@ export class Traffic {
 
   step(dt: number) {
     if (dt <= 0) return;
+    this.control.step(dt);
     this.sort();
     this.claimEntries();
     const cars = this.cars;
