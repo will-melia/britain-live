@@ -381,6 +381,7 @@ export class Traffic {
   private runs = new Map<number, number>(); // lane key -> index of its first (front) car in this.cars
   private claims = new Map<number, { car: Car; remaining: number }>(); // junction entry -> car nearest it
   private filled = false; // the view has had its first full set of cars
+  private lastTarget = 0; // the car count the last maintain() aimed for
   private noWayOut = new Map<number, boolean>(); // road n * 2 + direction -> a one-way road that leads nowhere
   private boxR = new Map<number, number>(); // junction point key -> box radius in metres (0: not a junction)
   private roadJunctions = new Map<number, number[]>(); // road n -> its inner vertices that are junctions
@@ -433,8 +434,9 @@ export class Traffic {
   }
 
   // Drops cars that have drifted far from the view and tops the rest up towards the density the roads near
-  // the view call for. After the first fill, new cars only appear where canSpawn allows (off screen).
-  maintain(region: Region, canSpawn?: SpawnCheck) {
+  // the view call for, scaled by `demand` (0..1, see trafficDemand.ts). After the first fill, new cars only appear
+  // where canSpawn allows (off screen), and when demand falls the surplus cars are only removed off screen too.
+  maintain(region: Region, canSpawn?: SpawnCheck, demand = 1) {
     const far = region.radiusM * 1.6;
     this.cars = this.cars.filter((c) => this.distanceM(c.road, c.s, region) <= far);
 
@@ -451,8 +453,12 @@ export class Traffic {
       total += w;
       weights.push(total);
     }
-    const target = Math.min(MAX_CARS, Math.round(total));
-    if (this.cars.length < target * 0.5) this.filled = false; // a jump to somewhere new: fill it all
+    const target = Math.min(MAX_CARS, Math.round(total * demand));
+    // A jump to somewhere new: fill it all. Measured against the last target too, so a sudden rise in demand
+    // (the clock jumped to rush hour) brings its cars in off screen instead of refilling the view.
+    if (this.cars.length < Math.min(target, this.lastTarget) * 0.5) this.filled = false;
+    this.lastTarget = target;
+    if (this.filled && canSpawn && this.cars.length > target) this.thin(target, canSpawn);
     const check = this.filled ? canSpawn : undefined;
     let want = target - this.cars.length;
     for (let tries = 0; want > 0 && tries < want * 4 + 20; tries++) {
@@ -468,6 +474,23 @@ export class Traffic {
     }
     if (target > 0 && this.cars.length >= target * 0.9) this.filled = true;
     this.sort();
+  }
+
+  // Demand has fallen: retire random cars that are off screen, down to the target. The ones in view drive on
+  // and go the same way once they have left it.
+  private thin(target: number, offScreen: SpawnCheck) {
+    const out: Car[] = [];
+    for (const c of this.cars) {
+      const p = pointAt(c.road, c.s, [0, 0]);
+      if (offScreen(p[0], p[1])) out.push(c);
+    }
+    const gone = new Set<Car>();
+    for (let n = this.cars.length - target, i = out.length; n > 0 && i > 0; n--) {
+      const k = Math.floor(this.rng() * i--);
+      gone.add(out[k]);
+      out[k] = out[i];
+    }
+    if (gone.size) this.cars = this.cars.filter((c) => !gone.has(c));
   }
 
   private distanceM(road: Road, s: number, region: Region) {

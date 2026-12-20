@@ -10,10 +10,25 @@ import { createTrafficLayer, TRAFFIC_LAYER, type TrafficLayer as TrafficModelLay
 // `night` is the map clock's darkness, 0 (day) to 1 (full night): headlights, tail lights and a dimmer look follow it.
 // While the cars show, road bridges are drawn as raised decks for them to drive on, in place of the map's flat
 // bridge roads (which dip with the terrain under them). `roads` is the Roads toggle: the decks follow it.
-export default function TrafficLayer({ map, visible, night, roads }: { map: maplibregl.Map; visible: boolean; night: number; roads: boolean }) {
+// `clockOffsetMs` is how far the map's clock is from real time (Day / Night previews): how many cars there are
+// follows the time of day and week it shows (see trafficDemand.ts).
+export default function TrafficLayer({
+  map,
+  visible,
+  night,
+  roads,
+  clockOffsetMs,
+}: {
+  map: maplibregl.Map;
+  visible: boolean;
+  night: number;
+  roads: boolean;
+  clockOffsetMs: number;
+}) {
   const visibleRef = useRef(visible);
   const roadsRef = useRef(roads);
   const nightRef = useRef(night);
+  const clockRef = useRef(clockOffsetMs);
   const layerRef = useRef<TrafficModelLayer | null>(null);
 
   useEffect(() => {
@@ -22,6 +37,7 @@ export default function TrafficLayer({ map, visible, night, roads }: { map: mapl
       const layer = createTrafficLayer();
       layer.setNight(nightRef.current);
       layer.setDecks(roadsRef.current);
+      layer.setClockOffset(clockRef.current);
       layerRef.current = layer;
       // No "before" layer: added last, so cars draw above the roads and take part in the depth test with buildings.
       map.addLayer(layer);
@@ -42,6 +58,11 @@ export default function TrafficLayer({ map, visible, night, roads }: { map: mapl
     nightRef.current = night;
     layerRef.current?.setNight(night);
   }, [night]);
+
+  useEffect(() => {
+    clockRef.current = clockOffsetMs;
+    layerRef.current?.setClockOffset(clockOffsetMs);
+  }, [clockOffsetMs]);
 
   useEffect(() => {
     visibleRef.current = visible;
