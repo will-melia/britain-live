@@ -543,8 +543,10 @@ export function createTrafficLayer(): TrafficLayer {
         const slot = slotOf[car.kind];
         const size = perM * pose.scale; // pose.scale drops to 0 as a vehicle stuck at a one-way end shrinks away
         const lengthScale = car.len / VEHICLES[car.kind].length;
-        // Model axes in Mercator space (x east, y south, z up): side, up, nose.
-        colX.set(-pose.fy * size, pose.fx * size, 0);
+        // Model axes in Mercator space (x east, y south, z up): side, up, nose. The models are right-handed, so
+        // their +x is the vehicle's left: left of a heading (fx, fy) here is (fy, -fx). Pointing it right instead
+        // mirrored every model, which turned it inside out (the near side culled, the far side's inside showing).
+        colX.set(pose.fy * size, -pose.fx * size, 0);
         colY.set(0, 0, size);
         colZ.set(pose.fx * size * lengthScale, pose.fy * size * lengthScale, 0);
         basis.makeBasis(colX, colY, colZ).setPosition(pose.x - origin.x, pose.y - origin.y, ((car.h ?? 0) + 0.12) * perM);
