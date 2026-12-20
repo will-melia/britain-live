@@ -5,18 +5,26 @@ import {
   joinTiles,
   lonOf,
   latOf,
+  mercX,
+  mercY,
   ROAD_CLASSES,
   tileKey,
   type RoadFeature,
   type Road,
   type TileId,
 } from "@/lib/trafficNetwork";
+import { BuiltUpMap, BUILT_LANDUSE, type Pt } from "@/lib/builtUp";
+import { BusStopIndex, type BusStopPoint, type RoadStop } from "@/lib/busStops";
+import { londonLevel } from "@/lib/speedLimits";
+import { buildStopModels, STOP_PLATE_LONDON, STOP_PLATE_OTHER } from "./busStopModels";
 import { bridgeSpans, deckHeight, type Span } from "@/lib/bridges";
 import { carPose, lampLevels, MAX_CARS, Traffic, VEHICLES, VEHICLE_KINDS, type LampLevels, type Pose, type VehicleKind } from "@/lib/trafficSim";
 import { buildVehicleModel, VEHICLE_COLOURS } from "./trafficVehicleModels";
 import { DECK_COLOURS, edgesM } from "./streetStyle";
 
 export const TRAFFIC_LAYER = "traffic-3d";
+const MAX_STOPS = 600; // bus stops drawn at once
+const ZERO_MATRIX = new THREE.Matrix4().makeScale(0, 0, 0); // an instance that is not there
 // Below this zoom cars would be a few pixels long, so none are simulated or drawn.
 export const TRAFFIC_MIN_ZOOM = 16;
 
@@ -58,6 +66,10 @@ const BEAM_LEN_BIKE_M = 8;
 const BEAM_LIFT_M = 0.2; // above the road, to stay clear of it in the depth buffer
 
 const ROAD_FILTER: maplibregl.FilterSpecification = ["match", ["get", "class"], ROAD_CLASSES, true, false];
+// What else is read from the same tiles: bus stops (poi), built-up land (landuse) and buildings, for the bus
+// stops and speed limits. Nothing is fetched for them: they are in the tiles the map already has.
+const BUS_FILTER: maplibregl.FilterSpecification = ["all", ["==", ["get", "class"], "bus"], ["==", ["get", "subclass"], "bus_stop"]];
+const LANDUSE_FILTER: maplibregl.FilterSpecification = ["match", ["get", "class"], BUILT_LANDUSE, true, false];
 
 // The few MapLibre internals used to read one tile's roads instead of every loaded tile's. All optional:
 // if a MapLibre update moves them, the public querySourceFeatures is used instead.
@@ -93,6 +105,46 @@ function featureLines(f: maplibregl.GeoJSONFeature, tile: TileId): { xy?: [numbe
   return lines.map((coords) => ({ coords: coords as [number, number][] }));
 }
 
+// A feature's rings or points in Mercator, from the tile's own coordinates when MapLibre exposes them, else GeoJSON.
+function featureRings(f: maplibregl.GeoJSONFeature, tile: TileId): Pt[][] {
+  const vt = (f as unknown as { _vectorTileFeature?: VtFeature })._vectorTileFeature;
+  if (vt?.loadGeometry) {
+    const extent = vt.extent ?? 4096;
+    const n = 2 ** tile.z;
+    return vt.loadGeometry().map((ring) => ring.map((p): Pt => [(tile.x + p.x / extent) / n, (tile.y + p.y / extent) / n]));
+  }
+  const g = f.geometry;
+  const ll = (c: number[]): Pt => [mercX(c[0]), mercY(c[1])];
+  if (g.type === "Point") return [[ll(g.coordinates)]];
+  if (g.type === "Polygon") return g.coordinates.map((ring) => ring.map(ll));
+  if (g.type === "MultiPolygon") return g.coordinates.flatMap((poly) => poly.map((ring) => ring.map(ll)));
+  return [];
+}
+
+// Reads the built-up land, buildings and bus stops of one map tile into the shared indexes.
+function readArea(
+  tile: TileId,
+  query: (layer: string, filter?: maplibregl.FilterSpecification) => maplibregl.GeoJSONFeature[],
+  built: BuiltUpMap,
+  stops: BusStopIndex,
+) {
+  const key = tileKey(tile);
+  if (built.hasTile(key) && stops.hasTile(key)) return;
+  const landuse = query("landuse", LANDUSE_FILTER).map((f) => featureRings(f, tile)).filter((r) => r.length);
+  const buildings: Pt[] = [];
+  for (const f of query("building")) {
+    const ring = featureRings(f, tile)[0];
+    if (ring?.length) buildings.push(ring[0]);
+  }
+  built.addTile(key, landuse, buildings);
+  const points: BusStopPoint[] = [];
+  for (const f of query("poi", BUS_FILTER)) {
+    const p = featureRings(f, tile)[0]?.[0];
+    if (p) points.push({ x: p[0], y: p[1], name: typeof f.properties.name === "string" ? f.properties.name : undefined });
+  }
+  stops.addTile(key, points);
+}
+
 function toRoadFeatures(features: maplibregl.GeoJSONFeature[], tile: TileId): RoadFeature[] {
   const out: RoadFeature[] = [];
   for (const f of features) {
@@ -103,6 +155,8 @@ function toRoadFeatures(features: maplibregl.GeoJSONFeature[], tile: TileId): Ro
         subclass: p.subclass,
         access: p.access,
         brunnel: p.brunnel,
+        expressway: Number(p.expressway) === 1,
+        maxspeed: p.maxspeed, // OpenFreeMap's tiles have none; used if a tile ever does
         oneway: Number(p.oneway) || 0,
         ramp: Number(p.ramp) || 0,
         coords: line.coords,
@@ -255,6 +309,36 @@ export function createTrafficLayer(): TrafficLayer {
   let night = 0;
   let removed = false;
 
+  // Bus stops in the current network, drawn as a post with a flag and, at some, a shelter.
+  type StopMeshes = { pole: THREE.InstancedMesh; plate: THREE.InstancedMesh; shelter: THREE.InstancedMesh };
+  let stopMeshes: StopMeshes | null = null;
+  let stopMaterial: THREE.MeshStandardMaterial | null = null;
+  let shelterMaterial: THREE.MeshStandardMaterial | null = null;
+  let stopList: (RoadStop & { height?: number; shelter: boolean; london: boolean })[] = [];
+  const stopMatrix = new THREE.Matrix4();
+  const stopX = new THREE.Vector3();
+  const stopY = new THREE.Vector3();
+  const stopZ = new THREE.Vector3();
+  const plateRed = new THREE.Color(STOP_PLATE_LONDON);
+  const plateBlue = new THREE.Color(STOP_PLATE_OTHER);
+
+  // Every stop post in the network once (a two-way road's stop on each side is a post of its own).
+  function collectStops(net: { roads: Road[] }) {
+    const seen = new Set<string>();
+    stopList = [];
+    for (const road of net.roads)
+      for (const st of road.stops ?? []) {
+        const k = `${st.x}/${st.y}`;
+        if (seen.has(k) || stopList.length >= MAX_STOPS) continue;
+        seen.add(k);
+        stopList.push({
+          ...st,
+          shelter: Math.floor(st.x * 1e7) % 100 < 45,
+          london: londonLevel(lonOf(st.x), latOf(st.y)) > 0,
+        });
+      }
+  }
+
   // Bridges in the current network, the ground height at each one's ends (by span key), and their decks.
   let spans: Span[] = [];
   let spanOf = new Map<Road, Span>();
@@ -299,6 +383,8 @@ export function createTrafficLayer(): TrafficLayer {
   const cellRoads = new Map<string, Cell>();
   let cellVer = 0;
   const decoded = new Map<string, RoadFeature[]>(); // a map tile's road lines, read while building cells
+  const built = new BuiltUpMap(); // built-up land, from the tiles read so far (speed limits)
+  const stopIndex = new BusStopIndex(); // bus stop posts, from the tiles read so far
   let netKey = "";
   let tilesArrived = true;
   let waitingCells = false; // some cells near the view are not built yet
@@ -396,6 +482,12 @@ export function createTrafficLayer(): TrafficLayer {
         out.set(tileKey(t), () => {
           const found: maplibregl.GeoJSONFeature[] = [];
           tile.querySourceFeatures!(found, params);
+          const layerQuery = (layer: string, filter?: maplibregl.FilterSpecification) => {
+            const list: maplibregl.GeoJSONFeature[] = [];
+            tile.querySourceFeatures!(list, { ...params, sourceLayer: layer, filter });
+            return list;
+          };
+          readArea(t, layerQuery, built, stopIndex);
           return toRoadFeatures(found, t);
         });
       }
@@ -409,7 +501,20 @@ export function createTrafficLayer(): TrafficLayer {
       if (entry) entry.list.push(f);
       else byTile.set(key, { tile: t, list: [f] });
     }
-    for (const [key, { tile, list }] of byTile) out.set(key, () => toRoadFeatures(list, tile));
+    // The same tiles' other layers, for the speed limits and bus stops (read for every tile at once here).
+    const area = new Map<string, Map<string, maplibregl.GeoJSONFeature[]>>();
+    for (const [layer, filter] of [["poi", BUS_FILTER], ["landuse", LANDUSE_FILTER], ["building", undefined]] as const)
+      for (const f of map.querySourceFeatures(SOURCE, { sourceLayer: layer, filter })) {
+        const key = tileKey({ z: f._z, x: f._x, y: f._y } as TileId);
+        const layers = area.get(key) ?? new Map();
+        layers.set(layer, [...(layers.get(layer) ?? []), f]);
+        area.set(key, layers);
+      }
+    for (const [key, { tile, list }] of byTile)
+      out.set(key, () => {
+        readArea(tile, (layer) => area.get(key)?.get(layer) ?? [], built, stopIndex);
+        return toRoadFeatures(list, tile);
+      });
     return out;
   }
 
@@ -482,7 +587,7 @@ export function createTrafficLayer(): TrafficLayer {
         }
         for (const f of list) features.push(f);
       }
-      cellRoads.set(tileKey(cell), { roads: buildTileRoads(cell, features), used: start, done: !!full, sig, ver: ++cellVer });
+      cellRoads.set(tileKey(cell), { roads: buildTileRoads(cell, features, { builtUp: built, stops: stopIndex }), used: start, done: !!full, sig, ver: ++cellVer });
     }
     // Read tiles are only needed while their cells are built; a later load brings them back.
     if (decoded.size > KEEP_DECODED) decoded.clear();
@@ -513,6 +618,7 @@ export function createTrafficLayer(): TrafficLayer {
       netKey = key;
       const net = joinTiles(have.map((k) => cellRoads.get(k)!.roads));
       traffic.setNetwork(net);
+      collectStops(net);
       ({ spans, spanOf } = bridgeSpans(net));
       const live = new Set(spans.map((s) => s.key));
       for (const k of endHeights.keys()) if (!live.has(k)) endHeights.delete(k);
@@ -556,6 +662,36 @@ export function createTrafficLayer(): TrafficLayer {
       else raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
+  }
+
+  // Places the bus stops in view: each on the ground (looked up now and then, staggered like the cars'), its flag
+  // facing along the road, its shelter on the pavement side.
+  function drawStops(perM: number) {
+    if (!stopMeshes) return;
+    let n = 0;
+    for (let i = 0; i < stopList.length; i++) {
+      const st = stopList[i];
+      if (offScreen(st.x, st.y)) continue;
+      if (st.height === undefined || (frame + i) % 120 === 0) {
+        const h = map.queryTerrainElevation([lonOf(st.x), latOf(st.y)]);
+        if (h != null) st.height = h;
+      }
+      stopX.set(st.fy * st.side * perM, -st.fx * st.side * perM, 0);
+      stopY.set(0, 0, perM);
+      stopZ.set(st.fx * st.side * perM, st.fy * st.side * perM, 0);
+      stopMatrix.makeBasis(stopX, stopY, stopZ).setPosition(st.x - origin.x, st.y - origin.y, (st.height ?? 0) * perM);
+      stopMeshes.pole.setMatrixAt(n, stopMatrix);
+      stopMeshes.plate.setMatrixAt(n, stopMatrix);
+      stopMeshes.plate.setColorAt(n, st.london ? plateRed : plateBlue);
+      stopMeshes.shelter.setMatrixAt(n, st.shelter ? stopMatrix : ZERO_MATRIX);
+      n++;
+    }
+    for (const mesh of Object.values(stopMeshes)) {
+      mesh.count = n;
+      mesh.visible = n > 0;
+      mesh.instanceMatrix.needsUpdate = true;
+    }
+    if (stopMeshes.plate.instanceColor) stopMeshes.plate.instanceColor.needsUpdate = true;
   }
 
   return {
@@ -604,6 +740,25 @@ export function createTrafficLayer(): TrafficLayer {
       deckMesh = new THREE.Mesh(new THREE.BufferGeometry(), deckMaterial);
       deckMesh.frustumCulled = false;
       scene.add(deckMesh);
+      // Bus stops: post, flag and shelter, one instanced mesh each.
+      const models = buildStopModels();
+      stopMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.3 });
+      shelterMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.3, metalness: 0.1, transparent: true, opacity: 0.45, depthWrite: false });
+      const makeStops = (geometry: THREE.BufferGeometry, material: THREE.Material) => {
+        const mesh = new THREE.InstancedMesh(geometry, material, MAX_STOPS);
+        mesh.frustumCulled = false;
+        mesh.count = 0;
+        mesh.visible = false;
+        scene.add(mesh);
+        return mesh;
+      };
+      stopMeshes = {
+        pole: makeStops(models.pole, stopMaterial),
+        plate: makeStops(models.plate, stopMaterial),
+        shelter: makeStops(models.shelter, shelterMaterial),
+      };
+      stopMeshes.plate.setColorAt(0, plateRed); // allocates the colour buffer before the first draw
+      stopMeshes.shelter.renderOrder = 2; // after the opaque things, so it can show them through
       m.on("sourcedata", onSourceData);
     },
 
@@ -616,6 +771,9 @@ export function createTrafficLayer(): TrafficLayer {
       beamMaterial?.dispose();
       deckMesh?.geometry.dispose();
       deckMaterial?.dispose();
+      if (stopMeshes) for (const mesh of Object.values(stopMeshes)) mesh.geometry.dispose();
+      stopMaterial?.dispose();
+      shelterMaterial?.dispose();
       material?.dispose();
       renderer.dispose();
     },
@@ -730,6 +888,8 @@ export function createTrafficLayer(): TrafficLayer {
         beams.visible = withBeams && n > 0;
         if (withBeams) beams.instanceMatrix.needsUpdate = true;
       }
+
+      drawStops(c.meterInMercatorCoordinateUnits());
 
       renderer.resetState();
       renderer.render(scene, camera);
