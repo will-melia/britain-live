@@ -70,9 +70,11 @@ export type Road = {
   length: number; // metres
   perM: number; // Mercator units per metre
   width: number; // carriageway, metres
+  drawWidth: number; // carriageway as the map draws it: the whole road even for one half of a dual carriageway
   speed: number; // metres per second
   density: number; // cars per kilometre per direction
   oneway: 0 | 1 | -1;
+  bridge: boolean; // carried on a bridge: the terrain under it is the valley or river, not the deck
   box: [number, number, number, number]; // Mercator x0, y0, x1, y1
 };
 
@@ -491,9 +493,11 @@ export function buildTileRoads(tile: TileId, features: RoadFeature[]): Road[] {
       length,
       perM,
       width: s.width,
+      drawWidth: s.width,
       speed: s.speed,
       density: s.density,
       oneway: f.oneway === 1 ? 1 : f.oneway === -1 ? -1 : 0,
+      bridge: f.brunnel === "bridge",
       box: [x0, y0, x1, y1],
     });
   });
