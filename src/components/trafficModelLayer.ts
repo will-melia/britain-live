@@ -22,16 +22,19 @@ const SOURCE = "openmaptiles";
 const SOURCE_LAYER = "transportation";
 const M_PER_PX_Z0 = 78271.517;
 const CHECK_MS = 250; // how often to look at which road cells the view needs
+const MAX_RADIUS_M = 1200; // cars run at most this far from the view's centre
 const MAINTAIN_MS = 600; // how often to drop far cars and top up the rest
 // Roads are kept in cells of this tile zoom (about 380 m across in Britain), whatever zoom the map's own
 // tiles are loaded at. Every map tile is cut from the same z14 data, so a cell's roads never change.
 const CELL_Z = 16;
+const FULL_DETAIL_Z = 14; // the road tiles' own deepest zoom (OpenFreeMap), if the source does not say
 const MAX_SOURCE_Z = 22; // deepest map tile looked for when piecing a cell together from smaller ones
 const BUILD_MS = 4; // time per frame for building new cells
 const KEEP_CELLS = 400; // cells kept in memory once built
 const KEEP_DECODED = 60; // read map tiles kept between frames while cells are built
 const TARGET_FPS = 60; // the cars' frame rate cap, on displays faster than this
 const HEIGHT_EVERY = 20; // frames between ground-height lookups for each car
+const HEIGHT_EASE_PER_S = 4; // how fast the drawn height follows the last lookup, so cars glide over bumps, not hop
 
 // Night look. All of it is driven by one number (0 = day, 1 = full night) that the map's clock gives, and is
 // free in daylight: the lamp glow is one emissive term in the shader, the beams are one extra draw call that is
@@ -219,13 +222,22 @@ export function createTrafficLayer(): TrafficLayer {
   }
 
   // The view's centre and how far around it to run cars: far enough to cover the screen, however far back
-  // the map is tilted.
+  // the map is tilted. Measured to the screen's corners on the ground: on a tilted map the top corners are
+  // two to four times further off than the bottom ones, and a radius from the screen size alone left the top
+  // of the view past the loaded roads, where cars pulled up at the edge or vanished in plain sight.
   function viewRegion() {
     const centre = map.getCenter();
     const c = maplibregl.MercatorCoordinate.fromLngLat(centre);
     const canvas = map.getCanvas();
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
     const mPerPx = (M_PER_PX_Z0 / 2 ** map.getZoom()) * Math.cos((centre.lat * Math.PI) / 180);
-    const radiusM = Math.min(1200, Math.max(150, Math.hypot(canvas.clientWidth, canvas.clientHeight) * mPerPx * 0.6));
+    let reach = Math.hypot(w, h) * mPerPx * 0.6;
+    for (const corner of [[0, 0], [w, 0], [0, h], [w, h]] as [number, number][]) {
+      const d = centre.distanceTo(map.unproject(corner));
+      if (Number.isFinite(d)) reach = Math.max(reach, d * 1.05);
+    }
+    const radiusM = Math.min(MAX_RADIUS_M, Math.max(150, reach));
     return { x: c.x, y: c.y, radiusM, perM: c.meterInMercatorCoordinateUnits() };
   }
 
@@ -282,9 +294,11 @@ export function createTrafficLayer(): TrafficLayer {
   }
 
   // The loaded map tiles that together cover a cell: the cell's own tile, a bigger one it lies in, or a full
-  // set of smaller ones. Null if the cell is not fully loaded yet.
+  // set of smaller ones. Null if the cell is not fully loaded yet. Never a tile below the source's full-detail
+  // zoom: those leave out small roads, and a cell is kept once built (the far edge of a tilted view loads them).
   function sourcesFor(cell: TileId, loaded: Map<string, unknown>): TileId[] | null {
-    for (let z = cell.z; z >= 0; z--) {
+    const fullZ = Math.min(cell.z, (map.getSource(SOURCE) as { maxzoom?: number } | undefined)?.maxzoom ?? FULL_DETAIL_Z);
+    for (let z = cell.z; z >= fullZ; z--) {
       const up = { z, x: cell.x >> (cell.z - z), y: cell.y >> (cell.z - z) };
       if (loaded.has(tileKey(up))) return [up];
     }
@@ -491,18 +505,22 @@ export function createTrafficLayer(): TrafficLayer {
       for (const car of traffic.cars) {
         if (n >= MAX_CARS) break;
         carPose(car, pose, dt);
-        // The ground under it, looked up every so often (cars move a few metres between looks) and eased in.
-        if (car.h === undefined || (frame + car.id) % HEIGHT_EVERY === 0) {
+        // The ground under it, looked up every so often (cars move a few metres between looks), and followed
+        // a little every frame: a jump to each new lookup made cars hop up and down a few times a second.
+        if (car.groundH === undefined || (frame + car.id) % HEIGHT_EVERY === 0) {
           const h = map.queryTerrainElevation([lonOf(pose.x), latOf(pose.y)]);
-          if (h != null) car.h = car.h === undefined ? h : car.h + (h - car.h) * 0.5;
+          if (h != null) car.groundH = h;
         }
+        if (car.groundH !== undefined)
+          car.h = car.h === undefined ? car.groundH : car.h + (car.groundH - car.h) * (1 - Math.exp(-dt * HEIGHT_EASE_PER_S));
         const perM = car.road.perM;
         const slot = slotOf[car.kind];
+        const size = perM * pose.scale; // pose.scale drops to 0 as a vehicle stuck at a one-way end shrinks away
         const lengthScale = car.len / VEHICLES[car.kind].length;
         // Model axes in Mercator space (x east, y south, z up): side, up, nose.
-        colX.set(-pose.fy * perM, pose.fx * perM, 0);
-        colY.set(0, 0, perM);
-        colZ.set(pose.fx * perM * lengthScale, pose.fy * perM * lengthScale, 0);
+        colX.set(-pose.fy * size, pose.fx * size, 0);
+        colY.set(0, 0, size);
+        colZ.set(pose.fx * size * lengthScale, pose.fy * size * lengthScale, 0);
         basis.makeBasis(colX, colY, colZ).setPosition(pose.x - origin.x, pose.y - origin.y, ((car.h ?? 0) + 0.12) * perM);
         const palette = VEHICLE_COLOURS[car.kind];
         slot.mesh.setMatrixAt(slot.count, basis);
@@ -511,8 +529,8 @@ export function createTrafficLayer(): TrafficLayer {
         if (withBeams) {
           // The wedge starts at the nose: sideways across the vehicle's width, along the ground the way it faces.
           const spec = VEHICLES[car.kind];
-          const reach = (car.kind === "motorbike" ? BEAM_LEN_BIKE_M : BEAM_LEN_M) * perM;
-          const half = (car.len / 2) * perM;
+          const reach = (car.kind === "motorbike" ? BEAM_LEN_BIKE_M : BEAM_LEN_M) * size;
+          const half = (car.len / 2) * size;
           beamX.set(colX.x * spec.width * 0.9, colX.y * spec.width * 0.9, 0);
           beamZ.set(pose.fx * reach, pose.fy * reach, 0);
           beamBasis.makeBasis(beamX, colY, beamZ).setPosition(

@@ -91,6 +91,78 @@ test("a side road that stops on the main road's line, between its points, is joi
   assert.equal(refsAt(lonely, s2.xs[1], s2.ys[1]).filter((r) => r.road !== s2).length, 0);
 });
 
+test("a junction the tiles split in two (roads in end at one point, roads on start 1.8 m away) is joined", () => {
+  // Two one-way roads come in and meet at P; two one-way roads go on from Q, 1.8 m east of P. Each group is
+  // joined within itself, so only the split-junction pass can join them.
+  const px = -0.095;
+  const qx = px + 1.8 / (111320 * Math.cos((lat * Math.PI) / 180));
+  const net = buildNetwork([
+    road(-0.1, px, { oneway: 1 }), // in from the west
+    north(px, lat - 0.002, lat), // in from the south
+    road(qx, -0.09, { oneway: 1 }), // on to the east
+    north(qx, lat, lat + 0.002), // on to the north
+  ]);
+  const west = net.roads.find((r) => r.xs[0] < mercX(-0.099))!;
+  const end = west.xs.length - 1;
+  const on = refsAt(net, west.xs[end], west.ys[end]).filter((r) => r.road !== west);
+  assert.equal(on.length, 3, "the west road's end now meets the other three");
+  // The meeting point is between P and Q, so no road moved more than half the gap.
+  assert.ok(Math.abs(west.xs[end] - (mercX(px) + mercX(qx)) / 2) < 1e-12);
+  // A car on it drives on instead of stopping at a dead end.
+  const t = new Traffic(seeded());
+  t.setNetwork(net, region);
+  const car = t.cars.find((c) => c.road === west) ?? t.cars[0];
+  keepOnly(t, car);
+  Object.assign(car, { road: west, dir: 1, s: west.length - 20, v: 8, next: undefined, prev: undefined });
+  for (let i = 0; i < 100 && car.road === west; i++) t.step(0.05);
+  assert.notEqual(car.road, west, "left the west road");
+  assert.ok(t.cars.includes(car));
+  // Ends 5 m apart are separate places, and stay apart.
+  const far = px + 5 / (111320 * Math.cos((lat * Math.PI) / 180));
+  const apart = buildNetwork([road(-0.1, px, { oneway: 1 }), north(px, lat - 0.002, lat), road(far, -0.09, { oneway: 1 }), north(far, lat, lat + 0.002)]);
+  const w2 = apart.roads.find((r) => r.xs[0] < mercX(-0.099))!;
+  assert.equal(refsAt(apart, w2.xs[w2.xs.length - 1], w2.ys[w2.ys.length - 1]).filter((r) => r.road !== w2).length, 1);
+});
+
+test("cars hardly ever turn into a one-way road that leads nowhere, and one stuck there shrinks away", () => {
+  // A junction: straight on is a one-way stub that ends with no way out, the side road goes on.
+  const net = buildNetwork([
+    road(-0.1, -0.095, { oneway: 1 }),
+    road(-0.095, -0.0945, { oneway: 1 }), // the stub: straight on, so it would be the usual pick
+    north(-0.095, lat, lat + 0.003, { oneway: 0 }), // a left turn, two-way, onwards
+  ]);
+  const main = net.roads.find((r) => r.xs[0] < mercX(-0.099))!;
+  const t = new Traffic(seeded());
+  t.setNetwork(net, region);
+  let stub = 0;
+  for (let k = 0; k < 200; k++) {
+    const car = t.cars[0];
+    keepOnly(t, car);
+    Object.assign(car, { road: main, dir: 1, s: 10, next: undefined });
+    t.step(0.01);
+    if (car.next && car.next.road.length < 50) stub++;
+  }
+  assert.ok(stub < 30, `took the dead-end stub ${stub} times in 200`);
+
+  // One that does reach the end pulls up, then shrinks to nothing before it goes: it never just vanishes.
+  const s = net.roads.find((r) => r.length < 50)!;
+  const c = t.cars[0];
+  keepOnly(t, c);
+  Object.assign(c, { road: s, dir: 1, s: 5, v: 4, next: undefined, prev: undefined, jx: 0, jy: 0 });
+  const p = newPose();
+  let lastScale = 1;
+  let shrank = false;
+  for (let i = 0; i < 400 && t.cars.includes(c); i++) {
+    t.step(0.05);
+    carPose(c, p, 0.05);
+    assert.ok(p.scale <= lastScale + 1e-9, "only ever shrinks");
+    if (p.scale < 1) shrank = true;
+    lastScale = p.scale;
+  }
+  assert.ok(!t.cars.includes(c), "gone in the end");
+  assert.ok(shrank && lastScale < 0.2, "shrank away before it went");
+});
+
 test("cars keep to the left of the way they are heading", () => {
   const net = buildNetwork([road(-0.1, -0.09)]);
   const t = new Traffic(seeded());

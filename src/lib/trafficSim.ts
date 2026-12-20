@@ -120,6 +120,8 @@ const DEAD_END_STOP_M = 1; // a car at a dead end turns round this far from the 
 const CLAIM_M = 30; // within this of a junction a car checks who else is joining the same lane
 const GIVE_WAY_S = 2.5; // a car joining a road waits for traffic on it this many seconds off
 const MAX_WAIT_S = 8; // then takes a smaller gap, so nothing locks up for good
+export const LEAVE_S = 0.5; // a vehicle stuck at the end of a one-way road shrinks away over this long
+const DEAD_END_WEIGHT = 0.01; // how much less likely a turn into a one-way road with no way out is
 
 export type Next = { road: Road; i: number; dir: 1 | -1; lane: 1 | -1; dot: number };
 type Prev = { road: Road; s: number; dir: 1 | -1; entry: number }; // entry: where it joined the current road
@@ -138,7 +140,8 @@ export type Car = {
   colour: number; // 0..7, an index into the layer's palette for this kind
   next?: Next | null; // the road it takes at the end of this one; null = dead end; undefined = not chosen yet
   prev?: Prev; // the road it came off, for a smooth heading just after a junction
-  h?: number; // ground height under it, kept by the layer
+  h?: number; // ground height it is drawn at, kept by the layer: eased towards groundH
+  groundH?: number; // ground height under it at the layer's last lookup
   jx: number; // a jump still to be smoothed away, in metres east and south
   jy: number;
   hx?: number; // the heading it is drawn with, which follows the road heading smoothly
@@ -149,6 +152,7 @@ export type Car = {
   prog: number; // how far along that lane: s * dir
   braking: boolean; // the brake is on (with a little hysteresis, see brakeOn)
   brake: number; // brake light level 0..1, eased so it fades and does not pop
+  leaving?: number; // seconds left before it is removed (stuck at the end of a one-way road), shrinking away
 };
 
 export type Rng = () => number;
@@ -271,6 +275,7 @@ export function carPose(car: Car, out: Pose, dt = 0): Pose {
   toLane(car, out);
   out.x += car.jx * car.road.perM;
   out.y += car.jy * car.road.perM;
+  out.scale = car.leaving === undefined ? 1 : Math.max(0, car.leaving / LEAVE_S);
   return out;
 }
 
@@ -305,6 +310,7 @@ export class Traffic {
   private runs = new Map<number, number>(); // lane key -> index of its first (front) car in this.cars
   private claims = new Map<number, { car: Car; remaining: number }>(); // junction entry -> car nearest it
   private filled = false; // the view has had its first full set of cars
+  private noWayOut = new Map<number, boolean>(); // road n * 2 + direction -> a one-way road that leads nowhere
 
   constructor(rng: Rng = Math.random) {
     this.rng = rng;
@@ -314,6 +320,7 @@ export class Traffic {
   // same objects, so cars on them carry on untouched; cars on tiles that left are dropped (they are far off).
   setNetwork(net: Network, region?: Region, canSpawn?: SpawnCheck) {
     this.net = net;
+    this.noWayOut.clear();
     const has = (r: Road) => net.byId.get(r.id) === r;
     this.cars = this.cars.filter((car) => {
       if (!has(car.road)) return false;
@@ -431,9 +438,9 @@ export class Traffic {
     for (let i = 0; i < cars.length; i++) if (!i || cars[i - 1].key !== cars[i].key) this.runs.set(cars[i].key, i);
   }
 
-  // The road the car will take off the end it is heading for: most likely the one that carries on straightest.
-  private choose(car: Car): Next | null {
-    const { road, dir } = car;
+  // The roads a car can take off the end of this road it is heading for, and how straight on each one is
+  // (dot: 1 = straight on, 0 = a right angle). No U-turns.
+  private exits(road: Road, dir: 1 | -1): { road: Road; i: number; dir: 1 | -1; dot: number }[] {
     const end = dir === 1 ? road.cum.length - 1 : 0;
     const prev = end - dir;
     let hx = road.xs[end] - road.xs[prev];
@@ -441,9 +448,7 @@ export class Traffic {
     const hl = Math.hypot(hx, hy) || 1;
     hx /= hl;
     hy /= hl;
-    const options: Next[] = [];
-    const weights: number[] = [];
-    let sum = 0;
+    const out: { road: Road; i: number; dir: 1 | -1; dot: number }[] = [];
     for (const ref of refsAt(this.net, road.xs[end], road.ys[end])) {
       const r = ref.road;
       if (r === road && ref.i === end) continue;
@@ -459,13 +464,37 @@ export class Traffic {
         oy /= ol;
         const dot = hx * ox + hy * oy;
         if (dot < -0.7) continue; // no U-turns at junctions
-        let lane = car.lane;
-        if (r.oneway !== 0 && r.width >= 11 && this.rng() < 0.2) lane = (lane * -1) as 1 | -1;
-        options.push({ road: r, i: ref.i, dir: d, lane, dot });
-        const w = (dot + 1) ** 3 + 0.02;
-        sum += w;
-        weights.push(sum);
+        out.push({ road: r, i: ref.i, dir: d, dot });
       }
+    }
+    return out;
+  }
+
+  // A one-way road that, driven this way, ends with no road on: a vehicle there can only pull up and leave.
+  private leadsNowhere(road: Road, dir: 1 | -1): boolean {
+    if (road.oneway === 0) return false;
+    const k = road.n * 2 + (dir === 1 ? 0 : 1);
+    let v = this.noWayOut.get(k);
+    if (v === undefined) {
+      v = this.exits(road, dir).length === 0;
+      this.noWayOut.set(k, v);
+    }
+    return v;
+  }
+
+  // The road the car will take off the end it is heading for: most likely the one that carries on straightest,
+  // and hardly ever a one-way road that leads nowhere.
+  private choose(car: Car): Next | null {
+    const options: Next[] = [];
+    const weights: number[] = [];
+    let sum = 0;
+    for (const e of this.exits(car.road, car.dir)) {
+      let lane = car.lane;
+      if (e.road.oneway !== 0 && e.road.width >= 11 && this.rng() < 0.2) lane = (lane * -1) as 1 | -1;
+      options.push({ road: e.road, i: e.i, dir: e.dir, lane, dot: e.dot });
+      const w = ((e.dot + 1) ** 3 + 0.02) * (this.leadsNowhere(e.road, e.dir) ? DEAD_END_WEIGHT : 1);
+      sum += w;
+      weights.push(sum);
     }
     if (!options.length) return null;
     const pick = this.rng() * sum;
@@ -620,10 +649,13 @@ export class Traffic {
         car.wait = 0;
       }
       // A dead end: turn round once stopped (two-way), or leave (one-way).
-      if (car.next === null) {
+      if (car.leaving !== undefined) {
+        car.leaving -= dt;
+        if (car.leaving <= 0) (dead ??= new Set()).add(car);
+      } else if (car.next === null) {
         const remaining = car.dir === 1 ? car.road.length - car.s : car.s;
         if (remaining <= car.len / 2 + DEAD_END_STOP_M + 0.5 && car.v < 0.5) {
-          if (car.road.oneway !== 0) (dead ??= new Set()).add(car);
+          if (car.road.oneway !== 0) car.leaving = LEAVE_S; // shrinks away, so it does not just vanish
           else if (this.clearAt(car.road, (car.dir * -1) as 1 | -1, car.lane, car.s, car)) this.turnRound(car);
         }
       }

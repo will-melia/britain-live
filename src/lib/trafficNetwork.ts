@@ -51,6 +51,9 @@ const MIN_PIECE_M = 2;
 const JOIN_M = 1.5;
 // When that meeting point is this close to an existing corner of the other road, use the corner.
 const ON_VERTEX_M = 0.5;
+// Tiles also split some junctions in two: the roads coming in end at one point and the roads going on start
+// a metre or two away (seen at Trafalgar Square, 1.1 to 1.9 m). Road ends this close together are one junction.
+const SPLIT_JUNCTION_M = 2.5;
 
 export const ROAD_CLASSES = Object.keys(CLASSES);
 
@@ -252,6 +255,68 @@ function joinLooseEnds(lines: Line[], perM: number) {
   }
 }
 
+// A junction the tiles split in two leaves two groups of road ends a little apart, each joined to the others
+// in its group, so joinLooseEnds does not see them as loose. Cars on one-way roads into such a junction find no
+// way on: they pull up and vanish in the middle of the road. Groups made only of road ends (no road passes
+// through them) that lie within SPLIT_JUNCTION_M of each other are moved together, to the point between them.
+// Ends on the cell's edge stay put: the neighbouring cell's roads meet them there.
+function joinSplitJunctions(lines: Line[], perM: number, rect: Rect) {
+  const reach = SPLIT_JUNCTION_M * perM;
+  const onEdge = (x: number, y: number) =>
+    Math.abs(x - rect.x0) < 1e-12 || Math.abs(x - rect.x1) < 1e-12 || Math.abs(y - rect.y0) < 1e-12 || Math.abs(y - rect.y1) < 1e-12;
+  const through = new Set<number>(); // node keys some road passes through
+  for (const l of lines) for (let i = 1; i + 1 < l.pts.length; i++) through.add(nodeKey(l.pts[i][0], l.pts[i][1]));
+  const passesThrough = (x: number, y: number) => {
+    const ix = Math.round(x / CELL);
+    const iy = Math.round(y / CELL);
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) if (through.has(cellKey(ix + dx, iy + dy))) return true;
+    return false;
+  };
+  type Group = { x: number; y: number; ends: { li: number; end: number }[]; gone: boolean };
+  const groups = new Map<number, Group>();
+  lines.forEach((l, li) => {
+    for (const end of [0, l.pts.length - 1]) {
+      const [x, y] = l.pts[end];
+      const k = nodeKey(x, y);
+      const g = groups.get(k);
+      if (g) g.ends.push({ li, end });
+      else groups.set(k, { x, y, ends: [{ li, end }], gone: false });
+    }
+  });
+  const loose = [...groups.values()].filter((g) => !onEdge(g.x, g.y) && !passesThrough(g.x, g.y));
+  // In a grid of reach-sized squares, so a busy cell is not every pair.
+  const grid = new Map<number, Group[]>();
+  const gkey = (gx: number, gy: number) => gx * 1048576 + gy;
+  for (const g of loose) {
+    const k = gkey(Math.floor(g.x / reach), Math.floor(g.y / reach));
+    const list = grid.get(k);
+    if (list) list.push(g);
+    else grid.set(k, [g]);
+  }
+  for (const a of loose) {
+    if (a.gone) continue;
+    const gx = Math.floor(a.x / reach);
+    const gy = Math.floor(a.y / reach);
+    let best: Group | null = null;
+    let bestD = reach;
+    for (let dx = -1; dx <= 1; dx++)
+      for (let dy = -1; dy <= 1; dy++)
+        for (const b of grid.get(gkey(gx + dx, gy + dy)) ?? []) {
+          if (b === a || b.gone) continue;
+          const d = Math.hypot(b.x - a.x, b.y - a.y);
+          if (d < bestD) {
+            bestD = d;
+            best = b;
+          }
+        }
+    if (!best) continue;
+    const mid: Pt = [(a.x + best.x) / 2, (a.y + best.y) / 2];
+    for (const { li, end } of [...a.ends, ...best.ends]) lines[li].pts[end] = [mid[0], mid[1]];
+    a.gone = true;
+    best.gone = true;
+  }
+}
+
 let nextRoadN = 1;
 
 // The roads of one tile (a "cell"): clipped to it, junctions repaired. Built once per cell and kept. The
@@ -277,6 +342,7 @@ export function buildTileRoads(tile: TileId, features: RoadFeature[]): Road[] {
   }
   const perM = unitsPerMetre((rect.y0 + rect.y1) / 2);
   joinLooseEnds(lines, perM);
+  joinSplitJunctions(lines, perM, rect);
 
   const roads: Road[] = [];
   lines.forEach(({ pts, f, s }, k) => {
