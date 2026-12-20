@@ -44,6 +44,10 @@ const CLASSES: Record<string, { width: number; speed: number; density: number }>
   service: { width: 4, speed: 5, density: 2 },
 };
 const RAMP = { width: 7, speed: 15, density: 6 };
+// One half of a dual carriageway is a one-way road, but the class widths above are for the whole road: drawn
+// that wide, a dual carriageway came out twice its real width (the A303 was a slab 35 m across). So a one-way
+// road of these classes is drawn at this width, in metres. Wide enough for the two lanes cars use on it.
+export const ONEWAY_DRAW_WIDTH: Record<string, number> = { motorway: 14, trunk: 12, primary: 10 };
 // Service roads that are car-park aisles and driveways, not through roads.
 const NOT_THROUGH = new Set(["parking_aisle", "driveway", "drive-through"]);
 const MIN_PIECE_M = 2;
@@ -493,7 +497,7 @@ export function buildTileRoads(tile: TileId, features: RoadFeature[]): Road[] {
       length,
       perM,
       width: s.width,
-      drawWidth: s.width,
+      drawWidth: f.oneway && !f.ramp ? (ONEWAY_DRAW_WIDTH[f.cls] ?? s.width) : s.width,
       speed: s.speed,
       density: s.density,
       oneway: f.oneway === 1 ? 1 : f.oneway === -1 ? -1 : 0,
