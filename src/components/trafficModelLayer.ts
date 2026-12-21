@@ -21,6 +21,8 @@ import { bridgeSpans, deckHeight, type Span } from "@/lib/bridges";
 import { trafficDemand } from "@/lib/trafficDemand";
 import { carPose, lampLevels, MAX_CARS, Traffic, VEHICLES, VEHICLE_KINDS, type LampLevels, type Pose, type VehicleKind } from "@/lib/trafficSim";
 import { RealTrafficOverlay, type RealData } from "@/lib/trafficRealApply";
+import { BusRouteOverlay } from "@/lib/busRouteMatch";
+import { createBusBlinds } from "./busBlinds";
 import { buildVehicleModel, VEHICLE_COLOURS } from "./trafficVehicleModels";
 import { createJunctionDisplay } from "./trafficSignalModels";
 import { DECK_COLOURS, edgesM } from "./streetStyle";
@@ -317,6 +319,16 @@ export function createTrafficLayer(): TrafficLayer {
   const camera = new THREE.PerspectiveCamera();
   const traffic = new Traffic();
   const real = new RealTrafficOverlay();
+  // London's bus routes, read from our own server for the tiles round the view (busRouteMatch.ts).
+  const busRoutes = new BusRouteOverlay(() => {
+    if (removed) return;
+    busRoutes.apply(traffic.net);
+    traffic.addBuses();
+    map.triggerRepaint();
+  });
+  traffic.busRoutes = busRoutes.index;
+  traffic.routesFull = () => busRoutes.full;
+  let blinds: ReturnType<typeof createBusBlinds> | null = null; // route numbers on the buses
   // One InstancedMesh per vehicle kind: six draw calls at most, however many vehicles there are.
   type Slot = { kind: VehicleKind; mesh: THREE.InstancedMesh; count: number; brake: THREE.InstancedBufferAttribute };
   const slots: Slot[] = [];
@@ -649,6 +661,8 @@ export function createTrafficLayer(): TrafficLayer {
       const net = joinTiles(have.map((k) => cellRoads.get(k)!.roads));
       traffic.setNetwork(net);
       real.apply(net);
+      busRoutes.apply(net);
+      traffic.addBuses();
       collectStops(net);
       roadUsers?.setNetwork(net, joinTramLines(have.map((k) => cellRoads.get(k)!.trams)));
       ({ spans, spanOf } = bridgeSpans(net));
@@ -662,6 +676,7 @@ export function createTrafficLayer(): TrafficLayer {
     if (now - lastMaintain > MAINTAIN_MS) {
       lastMaintain = now;
       if (real.due(new Date())) real.apply(traffic.net);
+      busRoutes.request(region);
       traffic.maintain(region, offScreen, trafficDemand(Date.now() + clockOffsetMs));
       roadUsers?.maintain(now, region, map.getZoom(), offScreen);
     }
@@ -777,6 +792,7 @@ export function createTrafficLayer(): TrafficLayer {
       deckMesh.frustumCulled = false;
       scene.add(deckMesh);
       junctionDisplay = createJunctionDisplay(scene);
+      blinds = createBusBlinds(scene);
       // Bus stops: post, flag and shelter, one instanced mesh each.
       const models = buildStopModels();
       stopMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.3 });
@@ -808,6 +824,7 @@ export function createTrafficLayer(): TrafficLayer {
       beams?.geometry.dispose();
       beamMaterial?.dispose();
       junctionDisplay?.dispose();
+      blinds?.dispose();
       deckMesh?.geometry.dispose();
       deckMaterial?.dispose();
       if (stopMeshes) for (const mesh of Object.values(stopMeshes)) mesh.geometry.dispose();
@@ -863,6 +880,7 @@ export function createTrafficLayer(): TrafficLayer {
       if (beamMaterial) beamMaterial.color.setScalar(lamps.head * 0.8);
 
       for (const slot of slots) slot.count = 0;
+      blinds?.begin();
       let n = 0;
       for (const car of traffic.cars) {
         if (n >= MAX_CARS) break;
@@ -897,6 +915,7 @@ export function createTrafficLayer(): TrafficLayer {
         basis.makeBasis(colX, colY, colZ).setPosition(pose.x - origin.x, pose.y - origin.y, ((car.h ?? 0) + 0.12) * perM);
         const palette = VEHICLE_COLOURS[car.kind];
         slot.mesh.setMatrixAt(slot.count, basis);
+        if (car.bus?.route) blinds?.add(car.bus.route, basis);
         slot.mesh.setColorAt(slot.count, palette[car.colour % palette.length]);
         // A cyclist's rear light is on at night, like a small steady lamp.
         slot.brake.array[slot.count] = car.kind === "cyclist" ? Math.max(car.brake, lamps.head * 0.8) : car.brake;
@@ -918,6 +937,7 @@ export function createTrafficLayer(): TrafficLayer {
         n++;
       }
       shown = n;
+      blinds?.end();
       roadUsers?.draw({
         dt,
         frame,

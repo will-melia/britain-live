@@ -98,6 +98,17 @@ export const TFL = {
   timeoutMs: 20_000,
 } as const;
 
+// TfL bus route geometry, for the simulated London buses. Reference data: one background job on the server fetches
+// one line at a time (about 545 calls, under an hour), keeps it in .cache/bus-routes.json and refreshes it monthly.
+export const TFL_BUS = {
+  gapMs: 6_000, // 10 calls a minute; keyless TfL allows about 50
+  ttlMs: 30 * 24 * 3_600_000,
+  retryAfterFailMs: 3_600_000, // a line that failed is not asked for again this soon
+  backoffMs: 5 * 60_000, // after three failures in a row, or a 429 with no Retry-After
+  timeoutMs: 30_000,
+  saveEvery: 5, // lines fetched between writes to disk
+} as const;
+
 // Network Rail Train Movements (TRUST) from the Rail Data Marketplace, OGL v3.0, licensed for
 // use in the UK. A live Kafka stream: one connection per server, login in .env.local.
 export const NWR_MOVEMENTS = {

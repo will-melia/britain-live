@@ -11,7 +11,7 @@
 // never waits for a car that is itself waiting for the walker.
 
 import { refsAt, type Network, type Road } from "./trafficNetwork.ts";
-import { pointAt, type Car, type Region, type Rng, type SpawnCheck } from "./trafficSim.ts";
+import { pointAt, toLeave, type Car, type Region, type Rng, type SpawnCheck } from "./trafficSim.ts";
 import { CROSSING_HALF_M, type CrossingSource } from "./trafficRoadUsers.ts";
 
 export const MAX_PEDS = 300;
@@ -332,7 +332,7 @@ export class Pedestrians implements CrossingSource {
     if (n) {
       const next = this.zones.get(n.road.n);
       if (next) {
-        const remaining = car.dir === 1 ? car.road.length - car.s : car.s;
+        const remaining = toLeave(car);
         if (remaining < 60)
           for (const z of next) {
             const near = remaining - car.len / 2 + (z.s - n.road.cum[n.i]) * n.dir - CROSSING_HALF_M;
@@ -349,7 +349,7 @@ export class Pedestrians implements CrossingSource {
       let ahead: number; // how far the crossing place is in front of the car's middle
       if (c.road === road) ahead = (s - c.s) * c.dir;
       else if (c.next?.road === road) {
-        const remaining = c.dir === 1 ? c.road.length - c.s : c.s;
+        const remaining = toLeave(c);
         if (remaining > 40) continue;
         ahead = remaining + (s - road.cum[c.next.i]) * c.next.dir;
       } else continue;

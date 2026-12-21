@@ -11,6 +11,7 @@ import { createTrafficLayer, TRAFFIC_LAYER, type TrafficLayer as TrafficModelLay
 // live road disruptions in London (TfL: slower or shut roads, marked on the map) and typical measured speeds and flows
 // on motorways and main roads (National Highways, for this hour of the week). Both come from our own server's caches
 // (/api/traffic-real), so this adds no upstream calls however many people look. With no data the cars drive as before.
+// London's simulated buses follow real TfL routes, from our server's saved copy (/api/bus-routes, read by the layer).
 // `night` is the map clock's darkness, 0 (day) to 1 (full night): headlights, tail lights and a dimmer look follow it.
 // While the cars show, road bridges are drawn as raised decks for them to drive on, in place of the map's flat
 // bridge roads (which dip with the terrain under them). `roads` is the Roads toggle: the decks follow it.
@@ -191,7 +192,7 @@ export default function TrafficLayer({
   return (
     <div className="mt-1 max-w-52 border-t border-white/10 pt-1 text-xs">
       <div>
-        Simulated traffic, an illustration.{" "}
+        Simulated traffic, an illustration. In London, buses follow real TfL routes but their positions are made up, not live.{" "}
         {shaped.length ? `Shaped by ${shaped.join(" and ")} where they cover the road.` : "No real traffic data loaded yet."}
       </div>
       {incidents && (
@@ -200,12 +201,8 @@ export default function TrafficLayer({
         </div>
       )}
       <div className="text-neutral-400">
-        {incidents && (
-          <>
-            Powered by TfL Open Data. Contains OS data © Crown copyright and database rights 2016 and Geomni UK Map data © and
-            database rights [2019].{" "}
-          </>
-        )}
+        Powered by TfL Open Data. Contains OS data © Crown copyright and database rights 2016 and Geomni UK Map data © and database
+        rights [2019].{" "}
         {speeds && "Contains National Highways data © Crown copyright, licensed under the Open Government Licence v3.0."}
       </div>
     </div>

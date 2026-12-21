@@ -7,6 +7,7 @@
 import { roadLimit } from "./speedLimits.ts";
 import { bindStops, type BusStopIndex, type RoadStop } from "./busStops.ts";
 import type { BuiltUpMap } from "./builtUp.ts";
+import type { RoadRoutes } from "./busRouteMatch.ts";
 
 export type LonLat = [number, number];
 export type TileId = { z: number; x: number; y: number };
@@ -88,6 +89,7 @@ export type Road = {
   dual: boolean; // one carriageway of a dual carriageway
   builtUp: boolean;
   stops?: RoadStop[]; // bus stops on it, by distance along (busStops.ts)
+  busRoutes?: RoadRoutes; // London bus routes along it, once known (busRouteMatch.ts)
   density: number; // cars per kilometre per direction
   oneway: 0 | 1 | -1;
   bridge: boolean; // carried on a bridge: the terrain under it is the valley or river, not the deck

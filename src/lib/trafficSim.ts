@@ -23,6 +23,8 @@
 import { emptyNetwork, latOf, lonOf, nodeKey, refsAt, type Network, type Road } from "./trafficNetwork.ts";
 import { DUTY_STOP, DUTY_YIELD, JunctionControl, type Junction, type SignState } from "./trafficJunctions.ts";
 import { desiredSpeedMs } from "./speedLimits.ts";
+import { beside, gapToPassers, PASS_SPEED, planPass, STAND_BACK_M, stepPass, type Around } from "./busPass.ts";
+import { routeHere, routeKind, routesFor, routeTurn, type RouteIndex } from "./busRouteMatch.ts";
 import { adjustKind, endDwell, JUNCTION_CLEAR_M, newBus, planStop, roadWeight, startDwell, updatePull, type BusState } from "./busService.ts";
 import {
   EXTRA_KINDS,
@@ -166,7 +168,8 @@ const BOX_FORCE_S = 20;
 export const LEAVE_S = 0.5; // a vehicle stuck at the end of a one-way road shrinks away over this long
 const DEAD_END_WEIGHT = 0.01; // how much less likely a turn into a one-way road with no way out is
 
-export type Next = { road: Road; i: number; dir: 1 | -1; lane: 1 | -1; dot: number };
+// at: a bus on a route may leave its road part way, at that vertex of it, instead of at the end.
+export type Next = { road: Road; i: number; dir: 1 | -1; lane: 1 | -1; dot: number; at?: number };
 
 // A vehicle's way through one junction box: its path as two straight pieces A-M-B, in metres from the junction
 // point (x east, y south), how wide it is, which lane it comes from, and where it is clear of the box again.
@@ -221,7 +224,13 @@ export type Car = {
   boxWait?: number; // seconds it has waited for it
   sign?: SignState; // what it has decided about the signal or sign at the junction it is heading for
   bus?: BusState; // a bus's stops, route and wait (busService.ts)
+  around?: Around; // going round a standing bus (busPass.ts)
 };
+
+// Where along its road a car leaves it, and how far off that is.
+export const leaveS = (car: Car) => (car.next?.at !== undefined ? car.road.cum[car.next.at] : car.dir === 1 ? car.road.length : 0);
+export const toLeave = (car: Car) => (leaveS(car) - car.s) * car.dir;
+const widthOf = (car: Car) => VEHICLES[car.kind].width;
 
 export type Rng = () => number;
 export type Region = { x: number; y: number; radiusM: number };
@@ -261,8 +270,8 @@ export function pointAt(road: Road, s: number, out: [number, number]) {
 function along(car: Car, d: number, out: [number, number]) {
   const { road, dir } = car;
   const t = car.s + dir * d;
-  if (d > 0 && (t > road.length || t < 0) && car.next) {
-    const beyond = t > road.length ? t - road.length : -t;
+  const beyond = (t - leaveS(car)) * dir;
+  if (d > 0 && beyond > 0 && car.next) {
     return pointAt(car.next.road, car.next.road.cum[car.next.i] + car.next.dir * beyond, out);
   }
   // Behind: back past the point where it joined this road (which may be part way along it), onto the old one.
@@ -459,7 +468,7 @@ export class Traffic {
       car.road = road;
       if (car.next) {
         const n = inNet(car.next.road);
-        if (n) car.next = { ...car.next, road: n };
+        if (n && car.next.at === undefined) car.next = { ...car.next, road: n };
         else car.next = undefined;
       }
       if (car.next === null) car.next = undefined; // a tile may have arrived beyond the dead end
@@ -554,7 +563,9 @@ export class Traffic {
     let lane: 1 | -1 = this.rng() < 0.5 ? 1 : -1;
     const s = this.rng() * road.length;
     const r = this.rng();
-    const kind = adjustKind(pickKind(road.cls, r), !!road.stops?.length, road.cls !== "service" && road.cls !== "minor", (r * 997) % 1);
+    const lines = routesFor(road, dir);
+    const base = adjustKind(pickKind(road.cls, r), !!road.stops?.length || !!lines?.length, road.cls !== "service" && road.cls !== "minor", (r * 997) % 1);
+    const kind = routeKind(base, lines, road.cls !== "service", !!this.routesFull?.(), (r * 7919) % 1);
     if (kind === "cyclist") lane = 1; // keeps to the left
     if (isEmergency(kind) && this.cars.filter((c) => isEmergency(c.kind)).length >= MAX_EMERGENCY) return null; // rare: a few at most
     const spec = VEHICLES[kind];
@@ -591,6 +602,8 @@ export class Traffic {
       brake: 0,
       bus: kind === "bus" ? newBus() : undefined,
     };
+    this.takeRoute(car);
+    if (lines) this.routed.add(car);
     this.cars.push(car);
     return car;
   }
@@ -618,8 +631,8 @@ export class Traffic {
 
   // The roads a car can take off the end of this road it is heading for, and how straight on each one is
   // (dot: 1 = straight on, 0 = a right angle). No U-turns.
-  private exits(road: Road, dir: 1 | -1): { road: Road; i: number; dir: 1 | -1; dot: number }[] {
-    const end = dir === 1 ? road.cum.length - 1 : 0;
+  private exits(road: Road, dir: 1 | -1, at?: number): { road: Road; i: number; dir: 1 | -1; dot: number }[] {
+    const end = at ?? (dir === 1 ? road.cum.length - 1 : 0);
     const prev = end - dir;
     let hx = road.xs[end] - road.xs[prev];
     let hy = road.ys[end] - road.ys[prev];
@@ -663,6 +676,11 @@ export class Traffic {
   // The road the car will take off the end it is heading for: most likely the one that carries on straightest,
   // and hardly ever a one-way road that leads nowhere.
   private choose(car: Car): Next | null {
+    if (this.busRoutes && car.bus?.route) {
+      const exits = (road: Road, dir: 1 | -1, at?: number) => this.exits(road, dir, at);
+      const turn = routeTurn(this.busRoutes, car.bus.route, car.road, car.s, car.dir, this.junctionsOn(car.road), exits);
+      if (turn) return { ...turn, lane: car.lane };
+    }
     const options: Next[] = [];
     const weights: number[] = [];
     let sum = 0;
@@ -679,6 +697,34 @@ export class Traffic {
     const pick = this.rng() * sum;
     for (let k = 0; k < options.length; k++) if (pick <= weights[k]) return options[k];
     return options[options.length - 1];
+  }
+
+  // London's bus routes (busRouteMatch.ts). Set by the layer; none in tests that do not need them.
+  busRoutes: RouteIndex | null = null;
+  routesFull: (() => boolean) | null = null;
+
+  // A bus takes the number of a route that runs where it is, and London's colour.
+  private takeRoute(car: Car) {
+    if (!car.bus || !this.busRoutes) return;
+    car.bus.route = routeHere(this.busRoutes, car.bus.route, car.road, car.s, car.dir, this.rng);
+    if (car.bus.route) car.colour = 0;
+  }
+
+  private routed = new WeakSet<Car>(); // cars the route data has had its say on, once each
+
+  // Route data has arrived after cars set off: those on routes get their share of buses, as new ones would.
+  addBuses() {
+    for (const car of this.cars) {
+      const lines = routesFor(car.road, car.dir);
+      if (!lines || this.routed.has(car)) continue;
+      this.routed.add(car);
+      if (car.road.cls === "service" || car.boxes || car.waiting || routeKind(car.kind, lines, true, false, this.rng()) !== "bus" || car.bus) continue;
+      const len = VEHICLES.bus.length;
+      // Only where the longer vehicle fits between its neighbours.
+      if (this.cars.some((o) => o !== car && o.road === car.road && o.dir === car.dir && Math.abs(o.s - car.s) < (len + o.len) / 2 + VEHICLES.bus.minGap)) continue;
+      Object.assign(car, { kind: "bus", len, colour: 0, bus: newBus(), speedFactor: VEHICLES.bus.speed[0] });
+      this.takeRoute(car);
+    }
   }
 
   // The rearmost car in that lane of that road that is still ahead of a point on it.
@@ -730,7 +776,7 @@ export class Traffic {
     for (const car of this.cars) {
       const n = car.next;
       if (!n) continue;
-      const remaining = car.dir === 1 ? car.road.length - car.s : car.s;
+      const remaining = toLeave(car);
       if (remaining > CLAIM_M) continue;
       const k = Traffic.entryKey(n);
       const held = this.claims.get(k);
@@ -803,13 +849,12 @@ export class Traffic {
   private nextJunction(car: Car): { i: number; atEnd: boolean; dist: number; r: number } | null {
     const { road, dir, s } = car;
     const list = this.junctionsOn(road);
+    // Where it turns off part way counts as the end of the road: its path goes on to car.next.
+    const inner = (i: number) => ({ i, atEnd: car.next?.at === i, dist: (road.cum[i] - s) * dir, r: this.boxR.get(nodeKey(road.xs[i], road.ys[i]))! });
     if (dir === 1) {
-      for (const i of list) if (road.cum[i] > s) return { i, atEnd: false, dist: road.cum[i] - s, r: this.boxR.get(nodeKey(road.xs[i], road.ys[i]))! };
+      for (const i of list) if (road.cum[i] > s) return inner(i);
     } else {
-      for (let k = list.length - 1; k >= 0; k--) {
-        const i = list[k];
-        if (road.cum[i] < s) return { i, atEnd: false, dist: s - road.cum[i], r: this.boxR.get(nodeKey(road.xs[i], road.ys[i]))! };
-      }
+      for (let k = list.length - 1; k >= 0; k--) if (road.cum[list[k]] < s) return inner(list[k]);
     }
     const end = dir === 1 ? road.cum.length - 1 : 0;
     const r = this.boxRadius(road.xs[end], road.ys[end]);
@@ -982,6 +1027,23 @@ export class Traffic {
     return true;
   }
 
+  private planPassOf(car: Car, bus: Car): Around | null {
+    const { road, dir } = car;
+    return planPass(car, bus, {
+      cars: this.cars,
+      width: widthOf,
+      accel: VEHICLES[car.kind].accel,
+      junctionsAt: this.junctionsOn(road).map((i) => road.cum[i]),
+      clearAhead: this.crossings?.gapFor(car) ?? Infinity,
+      takeOtherLane: () => {
+        const lane = (car.lane * -1) as 1 | -1;
+        if (!this.clearAt(road, dir, lane, car.s, car)) return false;
+        car.lane = lane;
+        return true;
+      },
+    });
+  }
+
   step(dt: number) {
     if (dt <= 0) return;
     this.control.step(dt);
@@ -1006,24 +1068,43 @@ export class Traffic {
       }
     }
 
+    // Vehicles passing a standing bus, and the buses that must wait for them.
+    const passers: Car[] = [];
+    const passed = new Set<Car>();
+    for (const car of cars) {
+      const around = car.around;
+      if (!around) continue;
+      if (!stepPass(car, around, laneOffset(car.road, car.lane, widthOf(car)), dt)) {
+        car.around = undefined;
+        continue;
+      }
+      if (!around.past) passed.add(around.bus);
+      if (around.encroaches && car.offset * around.bus.bus!.side - widthOf(car) / 2 < 0) passers.push(car);
+    }
+
     // Speeds, from the positions at the start of the step.
     for (let i = 0; i < cars.length; i++) {
       const car = cars[i];
       const spec = VEHICLES[car.kind];
       if (car.next === undefined) car.next = this.choose(car);
-      const remaining = car.dir === 1 ? car.road.length - car.s : car.s;
+      const remaining = toLeave(car);
       let v0 = roadSpeed(car.road, car.kind) * car.speedFactor;
       let gap = Infinity;
       let leadV = 0;
-      const ahead = i > 0 && cars[i - 1].key === car.key ? cars[i - 1] : null;
+      let j = i - 1;
+      // A bus it is already to the side of is not in its way.
+      if (car.around && cars[j] === car.around.bus && beside(car, car.around.bus, widthOf)) j--;
+      const ahead = j >= 0 && cars[j].key === car.key ? cars[j] : null;
       if (ahead) {
         gap = ahead.prog - car.prog - (ahead.len + car.len) / 2;
         leadV = ahead.v;
-      } else if (car.next) {
+      }
+      // Turning off part way: it joins the other road even with traffic ahead of it on this one.
+      if (car.next && (!ahead || car.next.at !== undefined)) {
         const n = car.next;
         const entry = n.road.cum[n.i] * n.dir;
         const lead = this.rearmostAhead(laneKey(n.road, n.dir, n.lane), entry, car);
-        if (lead) {
+        if (lead && remaining + (lead.prog - entry) - (lead.len + car.len) / 2 < gap) {
           gap = remaining + (lead.prog - entry) - (lead.len + car.len) / 2;
           leadV = lead.v;
         }
@@ -1034,19 +1115,52 @@ export class Traffic {
           leadV = j.v;
         }
         if (j && car.v < 0.5) car.wait += dt;
-      } else {
+      } else if (!ahead) {
         // Dead end: pull up at the end, as if behind a parked car there.
         gap = remaining - car.len / 2 + spec.minGap - DEAD_END_STOP_M;
       }
+      // A standing bus just ahead (directly, or past one that is going round it): go round, or wait well back.
+      const standing = ahead?.around?.bus ?? (ahead?.bus && ahead.bus.dwell > 0 ? ahead : null);
+      if (car.around) {
+        const bus = car.around.bus;
+        v0 = Math.min(v0, PASS_SPEED);
+        if (!car.around.past && !beside(car, bus, widthOf)) {
+          const g = bus.prog - car.prog - (bus.len + car.len) / 2 + spec.minGap - 0.8;
+          if (g < gap) {
+            gap = g;
+            leadV = 0;
+          }
+        }
+      } else if (standing && !car.bus) {
+        const room = standing.prog - car.prog - (standing.len + car.len) / 2 - STAND_BACK_M;
+        const plan = room < 25 ? this.planPassOf(car, standing) : null;
+        if (plan) car.around = plan;
+        else if (room < gap) {
+          gap = room;
+          leadV = 0;
+        }
+      }
+      if (passers.length) {
+        const g = gapToPassers(car, passers);
+        if (g < gap) {
+          gap = g;
+          leadV = 0;
+        }
+      }
       if (car.bus && car.leaving === undefined) {
         const b = car.bus;
+        if (!b.route && car.road.busRoutes) {
+          this.takeRoute(car); // the routes arrived after it did
+          if (b.route && !car.boxes) car.next = this.choose(car);
+        }
         if (b.dwell > 0) {
           // Standing at a stop: the wait runs down, and the bus pulls out when it is over.
           b.dwell -= dt;
           car.v = 0;
           car.braking = true;
           car.brake = easeBrake(car.brake, true, dt);
-          if (b.dwell <= 0) endDwell(b);
+          if (b.dwell <= 0 && passed.has(car)) b.dwell = 0.01; // let them by first
+          else if (b.dwell <= 0) endDwell(b);
           continue;
         }
         const plan = planStop(car, spec.minGap, dt, this.rng, (st, side) => this.stopUsable(car.road, st.s) && this.moveToSide(car, side));
@@ -1091,7 +1205,7 @@ export class Traffic {
 
     for (const car of cars) {
       car.s += car.dir * car.v * dt;
-      for (let hops = 0; hops < 4 && (car.s < 0 || car.s > car.road.length); hops++) {
+      for (let hops = 0; hops < 4 && toLeave(car) < 0; hops++) {
         if (!this.pass(car)) break;
         car.wait = 0;
       }
@@ -1100,7 +1214,7 @@ export class Traffic {
         car.leaving -= dt;
         if (car.leaving <= 0) (dead ??= new Set()).add(car);
       } else if (car.next === null) {
-        const remaining = car.dir === 1 ? car.road.length - car.s : car.s;
+        const remaining = toLeave(car);
         if (remaining <= car.len / 2 + DEAD_END_STOP_M + 0.5 && car.v < 0.5) {
           if (car.road.oneway !== 0) car.leaving = LEAVE_S; // shrinks away, so it does not just vanish
           else if (this.clearAt(car.road, (car.dir * -1) as 1 | -1, car.lane, car.s, car)) this.turnRound(car);
@@ -1110,7 +1224,8 @@ export class Traffic {
       const settle = Math.exp(-dt * SETTLE_PER_S);
       car.jx *= settle;
       car.jy *= settle;
-      const want = laneOffset(car.road, car.lane, VEHICLES[car.kind].width) + (car.bus?.pull ?? 0);
+      const out = car.around && !car.around.past ? car.around.line : null;
+      const want = out ?? laneOffset(car.road, car.lane, VEHICLES[car.kind].width) + (car.bus?.pull ?? 0);
       const d = want - car.offset;
       const max = LANE_SPEED * dt;
       car.offset += Math.abs(d) <= max ? d : Math.sign(d) * max;
@@ -1139,19 +1254,21 @@ export class Traffic {
   private pass(car: Car): boolean {
     if (car.next === undefined) car.next = this.choose(car);
     const { road } = car;
-    const atEnd = car.s > road.length;
-    const over = atEnd ? car.s - road.length : -car.s;
+    const from = leaveS(car);
+    const over = -toLeave(car);
     const next = car.next;
     if (!next) {
-      car.s = atEnd ? road.length : 0;
+      car.s = from;
       return false;
     }
+    car.around = undefined;
     this.shift(car, () => {
-      car.prev = { road, s: atEnd ? road.length : 0, dir: car.dir, entry: next.road.cum[next.i] };
+      car.prev = { road, s: from, dir: car.dir, entry: next.road.cum[next.i] };
       car.road = next.road;
       car.dir = next.dir;
       car.lane = next.lane;
       car.s = next.road.cum[next.i] + next.dir * over;
+      this.takeRoute(car);
       car.next = this.choose(car);
     });
     return true;
@@ -1160,6 +1277,7 @@ export class Traffic {
   private turnRound(car: Car) {
     car.boxes = undefined;
     car.waiting = undefined;
+    car.around = undefined;
     this.shift(car, () => {
       car.dir = (car.dir * -1) as 1 | -1;
       car.prev = undefined;

@@ -145,6 +145,8 @@ test("the traffic behind a bus at a stop waits, then carries on, and never overl
   // A car behind it in the same lane, wanting to go faster.
   const follower: Car = { ...bus, id: 999, kind: "hatchback", len: VEHICLES.hatchback.length, s: 20, v: 11, speedFactor: 1, bus: undefined, offset: bus.offset, key: bus.key };
   t.cars.push(follower);
+  // Something stands in the oncoming lane just past the stop, so there is no going round (see busPass.test.ts).
+  t.cars.push({ ...follower, id: 998, s: 322, dir: -1, v: 0, speedFactor: 0.0001 });
   void car;
   let slowestBehind = Infinity;
   let overlapped = false;

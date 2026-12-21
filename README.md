@@ -21,6 +21,7 @@ Licences checked 2026-12-15. This is not legal advice; recheck before charging m
 | Rivers, floods (England) | Environment Agency | OGL v3.0 | 15 min |
 | London trains (trains on the map, estimated between stations, 3D close in except the Underground; console log) | TfL Unified API | OGL v2.0 with TfL amendments | 60 s cache while the page is open; line routes once a day |
 | Simulated traffic shaped by real data (slowed or shut roads, measured speeds and flows) | TfL road disruptions; National Highways WebTRIS | OGL v2.0 with TfL amendments; OGL v3.0 | TfL 60 s cache; WebTRIS once a week (paused feed, data to June 2026) |
+| London bus routes the simulated buses follow (positions are simulated, not live) | TfL Unified API | OGL v2.0 with TfL amendments | About 545 calls spread over an hour, saved, once a month |
 | Rain radar, fog, cloud | Met Office open data (radar composite, UKV 2 km model) | CC BY-SA 4.0 | radar 5 min check, model hourly |
 | National Rail trains (moving along the track, estimated between stations: arrows far out, 3D trains close in; Great Britain) | Network Rail Train Movements and CORPUS; station positions from NaPTAN (bundled, rebuild with `node scripts/build-stations.mjs`) | OGL v3.0; CORPUS has its own data sharing agreement. UK use only | Live stream, one connection per server |
 | Train and tram track geometry (bundled, rebuild with `node scripts/build-rail.mjs`) | OpenStreetMap | ODbL 1.0 | build-time only |
