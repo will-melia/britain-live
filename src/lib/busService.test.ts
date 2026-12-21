@@ -160,6 +160,25 @@ test("the traffic behind a bus at a stop waits, then carries on, and never overl
   assert.ok(passedStop, "and went on once the bus pulled out");
 });
 
+test("on a wide one-way road a bus moves to the lane beside its stop, on either side", () => {
+  for (const [northM, side] of [[9, 1], [-9, -1]] as const) {
+    const { net, roads } = network([east(L(0), L(578), { cls: "primary", oneway: 1 })], [post(L(300), northM)]);
+    const t = new Traffic(seeded());
+    t.setNetwork(net, region);
+    (t as unknown as { rng: () => number }).rng = () => 0.1;
+    const bus = t.cars[0];
+    t.cars.length = 0;
+    t.cars.push(bus);
+    const road = roads[0];
+    Object.assign(bus, { kind: "bus", len: VEHICLES.bus.length, road, s: 60, dir: 1, lane: -side, v: 9, speedFactor: 1, next: undefined, prev: undefined, bus: newBus(), boxes: undefined, waiting: undefined });
+    for (let i = 0; i < 1500 && bus.bus!.dwell <= 0; i++) t.step(0.05);
+    for (let i = 0; i < 40; i++) t.step(0.05);
+    assert.ok(bus.bus!.dwell > 0, "stopped");
+    assert.equal(bus.lane, side);
+    assert.ok(bus.offset * side > road.width / 4 - 0.1, `at the kerb on its side: ${bus.offset.toFixed(1)} m`);
+  }
+});
+
 test("a bus stuck in a queue short of its stop gives up on it, so nothing waits for it for ever", () => {
   const { t, bus, road } = busRun();
   // A car that never moves, 40 m before the stop, in the bus's lane.

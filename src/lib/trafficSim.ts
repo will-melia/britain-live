@@ -872,6 +872,14 @@ export class Traffic {
 
   private boxWaiting = new Map<number, Car[]>(); // junction point key -> vehicles waiting for it, last step
 
+  // On a wide one-way road the stop may be beside the other lane: move over if there is room, else pass it by.
+  private moveToSide(car: Car, side: 1 | -1): boolean {
+    if (car.road.oneway === 0 || car.road.width < 11 || car.lane === side) return true;
+    if (!this.clearAt(car.road, car.dir, side, car.s, car)) return false;
+    car.lane = side;
+    return true;
+  }
+
   // May buses use a stop at s on this road? Not if a junction is right beside it: a bus waiting there would block it.
   private stopUsable(road: Road, s: number): boolean {
     for (const i of this.junctionsOn(road)) if (Math.abs(road.cum[i] - s) < JUNCTION_CLEAR_M) return false;
@@ -944,7 +952,7 @@ export class Traffic {
           if (b.dwell <= 0) endDwell(b);
           continue;
         }
-        const plan = planStop(car, spec.minGap, dt, this.rng, (st) => this.stopUsable(car.road, st.s));
+        const plan = planStop(car, spec.minGap, dt, this.rng, (st, side) => this.stopUsable(car.road, st.s) && this.moveToSide(car, side));
         if (plan) {
           if (plan.arrived) {
             startDwell(b, this.rng);

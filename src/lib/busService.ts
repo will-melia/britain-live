@@ -26,12 +26,13 @@ export type BusState = {
   dwell: number; // seconds left standing at a stop (0: not at one)
   target: number; // the stop it is coming up to (RoadStop.id), 0 for none
   serve: boolean; // whether it will stop there
+  side: 1 | -1; // which side of its way the target is: 1 left, -1 right (one-way roads only)
   done: number; // the stop it served (or passed) last: not asked again
   wait: number; // seconds spent coming up to the target
   pull: number; // metres it is eased over towards the kerb
 };
 
-export const newBus = (route?: string): BusState => ({ dwell: 0, target: 0, serve: false, done: 0, wait: 0, pull: 0, route });
+export const newBus = (route?: string): BusState => ({ dwell: 0, target: 0, serve: false, side: 1, done: 0, wait: 0, pull: 0, route });
 
 // The slice of a vehicle this needs, so it works on a Car without importing trafficSim.
 export type BusCar = {
@@ -52,8 +53,8 @@ export type StopPlan = {
 };
 
 // The stop a bus is coming up to on its road, or null. rng gives the serve/skip choice and the wait.
-// ok(stop) says whether the stop may be used (no junction right by it).
-export function planStop(car: BusCar, minGap: number, dt: number, rng: () => number, ok: (stop: RoadStop) => boolean): StopPlan | null {
+// ok(stop, side) says whether the stop may be used (no junction right by it, and the bus can get to its side).
+export function planStop(car: BusCar, minGap: number, dt: number, rng: () => number, ok: (stop: RoadStop, side: 1 | -1) => boolean): StopPlan | null {
   const b = car.bus;
   const stops = car.road.stops;
   if (!b || !stops) {
@@ -81,7 +82,9 @@ export function planStop(car: BusCar, minGap: number, dt: number, rng: () => num
   if (b.target !== next.id) {
     b.target = next.id;
     b.wait = 0;
-    b.serve = ok(next) && rng() < SERVE_P;
+    // A one-way street has stops on either pavement; on a two-way road a bus's stops are on its left.
+    b.side = car.road.oneway === 0 || next.side * car.dir === 1 ? 1 : -1;
+    b.serve = rng() < SERVE_P && ok(next, b.side);
     if (!b.serve) b.done = next.id;
   }
   if (!b.serve) {
@@ -115,18 +118,18 @@ export function endDwell(b: BusState) {
 }
 
 // How far over to the kerb (extra metres of lane offset) a bus of this width goes at a stop, given the offset
-// it drives at, on a road this wide. Only from the left lane: the right lane of a wide one-way road stays put.
-export function kerbPull(road: { width: number }, base: number, width: number): number {
-  if (base < 0) return 0;
+// it drives at, on a road this wide, towards the kerb on that side. Never across from the other lane.
+export function kerbPull(road: { width: number }, base: number, width: number, side: 1 | -1 = 1): number {
+  if (base * side < 0) return 0;
   const kerb = road.width / 2 - width / 2 - KERB_CLEAR_M;
-  return Math.max(0, Math.min(2.5, kerb - base));
+  return side * Math.max(0, Math.min(2.5, kerb - base * side));
 }
 
 // Starts easing to the kerb once the bus is near enough its stop; the caller adds b.pull to the lane offset.
 export function updatePull(car: BusCar, base: number, width: number, near: boolean) {
   const b = car.bus;
   if (!b) return;
-  b.pull = b.serve && (near || b.dwell > 0) ? kerbPull(car.road, base, width) : 0;
+  b.pull = b.serve && (near || b.dwell > 0) ? kerbPull(car.road, base, width, b.side) : 0;
 }
 
 // How much likelier a bus is to take a road with bus stops (or its own route's) than one without.
