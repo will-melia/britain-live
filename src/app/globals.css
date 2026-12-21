@@ -83,7 +83,7 @@ body {
 }
 
 html[data-main="true"] header {
-  background-color: #800020;
+  background-color: #000000;
 }
 
 /* Weather chips above cities (WeatherLayer) */

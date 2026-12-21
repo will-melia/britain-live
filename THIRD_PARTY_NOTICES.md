@@ -1,11 +1,12 @@
 # Third-party notices
 
-Licences checked 2026-12-15. One row is added per feed as its layer is built.
+Licences checked 2026-12-15. One row per source.
 
 | Feed | Licence | Required attribution | Poll | Commercial use |
 |---|---|---|---|---|
 | OpenFreeMap / OpenMapTiles / OpenStreetMap | ODbL 1.0 | OpenFreeMap, OpenMapTiles, data from OpenStreetMap contributors | tiles load in the browser | Yes per OpenFreeMap FAQ; no SLA |
 | OpenStreetMap rail, Underground, light rail and tram geometry (bundled file `src/data/rail-network.json.gz`, built by `scripts/build-rail.mjs` through the Overpass API) | ODbL 1.0; the file is a derived database, offered under ODbL | © OpenStreetMap contributors (on the map attribution) | built by hand, no runtime calls | Yes with attribution and share-alike |
+| adsb.lol (aircraft positions) | ODbL 1.0 | Aircraft data from adsb.lol, ODbL 1.0. The derived aircraft list is offered under ODbL at `/api/planes` | one shared cache | Yes with attribution and share-alike |
 | MapLibre GL JS | BSD-3-Clause | Keep the map attribution control | n/a | Yes |
 | Met Office open data on AWS (UK radar composite, UKV 2 km model: fog and cloud) | CC BY-SA 4.0 | Met Office data © Crown copyright, CC BY-SA 4.0. Reprojected and coloured for this map (changes made). Shown next to the layers with a licence link. The rendered pictures are offered under CC BY-SA 4.0 too. | radar every 5 min check, model hourly | Yes with attribution and share-alike; free, unsupported, no SLA |
 | GeoNames (UK place search, bundled file, no runtime calls) | CC BY 4.0 | Place names from GeoNames, geonames.org, CC BY 4.0 | build-time only | Yes with attribution |
@@ -29,7 +30,6 @@ Licences checked 2026-12-15. One row is added per feed as its layer is built.
 | Ship 3D model public/models/ships/military.glb | CC BY 3.0 | "low poly battleship" by angelo raffaele Catalano, via Poly Pizza (poly.pizza/m/cqV6mUkn7Ow); textures resized | bundled file, no runtime calls | Yes with attribution |
 | Train 3D models public/models/trains/*.glb (bullet, city, square: four carriages joined; tram: two cars joined; by scripts/build-trains.py) | CC0 1.0 | None required. Train Kit by Kenney, kenney.nl/assets/train-kit | bundled file, no runtime calls | Yes |
 | Open-Meteo (weather, 20 cities) | CC BY 4.0 data; free API is non-commercial | Weather data by Open-Meteo.com, CC BY 4.0, changes noted. | 15 min, one batched call | Only on a paid plan |
-
 | Environment Agency real-time flood-monitoring API (river levels, flood warnings; England, beta) | OGL v3.0 | This uses Environment Agency flood and river level data from the real-time data API (Beta). | 15 min; station and area locations daily | Yes with attribution |
 | TfL Unified API arrival predictions (London Underground, Overground, Elizabeth line, trams; map dots and console log; line routes and station positions once a day; registered 2026-12-21) | OGL v2.0 with TfL amendments | Powered by TfL Open Data. Contains OS data © Crown copyright and database rights 2016 and Geomni UK Map data © and database rights [2019] | 60 s cache, one call per mode | Yes with attribution |
 | TfL Unified API road disruptions and corridor status (`/Road/all/Disruption`, `/Road`; London; shape the simulated cars and mark shut or slowed roads on the map) | OGL v2.0 with TfL amendments | Powered by TfL Open Data. Contains OS data © Crown copyright and database rights 2016 and Geomni UK Map data © and database rights [2019] | 60 s cache, two calls per refresh | Yes with attribution |
@@ -39,11 +39,9 @@ Licences checked 2026-12-15. One row is added per feed as its layer is built.
 | Network Rail Train Movements (map arrows) and CORPUS location list (kept out of git) | OGL v3.0; CORPUS under its own data sharing agreement. Both UK use only | Contains public sector information licensed under the Open Government Licence v3.0. Location names: Network Rail | Live stream, one connection per server | Movements yes; CORPUS not stated |
 | NaPTAN, Department for Transport (rail station positions, bundled in `src/data/rail-stations.json`) | OGL v3.0 | Contains public sector information licensed under the Open Government Licence v3.0 (NaPTAN, Department for Transport). | bundled file, no runtime calls | Yes with attribution |
 | NOAA NCEI ETOPO 2022 (seabed depth, baked into `public/ocean-depth.png` by `scripts/bake-ocean-depth.py`) | US government work, public domain | None required. Citation: NOAA National Centers for Environmental Information, 2022: ETOPO 2022 15 Arc-Second Global Relief Model, doi.org/10.25921/fd45-gt74. Not for navigation. | bundled file, no runtime calls | Yes |
-
 | Open Waters AIS (ship positions; AISHub, volunteer receivers, BarentsWatch; AISStream records are dropped) | Per source: volunteer database ODbL 1.0; BarentsWatch NLOD 2.0; AISHub terms | Open Waters AIS (openwaters.io/ais). Data: AISHub contributors (aishub.net). BarentsWatch, Norwegian Coastal Administration. | 60 s cache, two calls | No: the free personal token is non-commercial (no ads, no payments, no paid features). A paid plan is needed before any of those. AISHub positions are shown on the map only, never offered as a feed (`/api/ships` serves only this site's own page) |
-
 | h5wasm (reads the Met Office radar HDF5 files) | NIST licence (free to use, copy and modify; keep the notice; acknowledge NIST as the source) | Software developed by the National Institute of Standards and Technology (NIST); shown on /licences | runtime library | Yes |
 
 The public version of this table is the page `/licences` (`src/app/licences/page.tsx`), linked from the footer. Keep the two in step.
 
-Pending: planes (provider under review), Carbon Intensity API, Elexon BMRS.
+The screenshots in `docs/screenshots/` show these sources and models, and stay under their licences.
