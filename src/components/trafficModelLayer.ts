@@ -13,6 +13,7 @@ import {
 } from "@/lib/trafficNetwork";
 import { bridgeSpans, deckHeight, type Span } from "@/lib/bridges";
 import { carPose, lampLevels, MAX_CARS, Traffic, VEHICLES, VEHICLE_KINDS, type LampLevels, type Pose, type VehicleKind } from "@/lib/trafficSim";
+import { RealTrafficOverlay, type RealData } from "@/lib/trafficRealApply";
 import { buildVehicleModel, VEHICLE_COLOURS } from "./trafficVehicleModels";
 import { createJunctionDisplay } from "./trafficSignalModels";
 import { DECK_COLOURS, edgesM } from "./streetStyle";
@@ -120,6 +121,8 @@ export type TrafficLayer = maplibregl.CustomLayerInterface & {
   setNight: (night: number) => void;
   // Whether bridge decks are drawn (they stand in for the map's own bridge roads, so they follow the Roads toggle).
   setDecks: (on: boolean) => void;
+  // Real incidents and measured speeds that shape the simulated roads (see trafficRealApply.ts). Parts not given are kept.
+  setRealTraffic: (data: Partial<RealData>) => void;
 };
 
 // One soft wedge of light on the ground, nose along +Z from 0 to 1, bright at the vehicle and fading to
@@ -244,6 +247,7 @@ export function createTrafficLayer(): TrafficLayer {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera();
   const traffic = new Traffic();
+  const real = new RealTrafficOverlay();
   // One InstancedMesh per vehicle kind: six draw calls at most, however many vehicles there are.
   type Slot = { kind: VehicleKind; mesh: THREE.InstancedMesh; count: number; brake: THREE.InstancedBufferAttribute };
   const slots: Slot[] = [];
@@ -515,6 +519,7 @@ export function createTrafficLayer(): TrafficLayer {
       netKey = key;
       const net = joinTiles(have.map((k) => cellRoads.get(k)!.roads));
       traffic.setNetwork(net);
+      real.apply(net);
       ({ spans, spanOf } = bridgeSpans(net));
       const live = new Set(spans.map((s) => s.key));
       for (const k of endHeights.keys()) if (!live.has(k)) endHeights.delete(k);
@@ -525,6 +530,7 @@ export function createTrafficLayer(): TrafficLayer {
     }
     if (now - lastMaintain > MAINTAIN_MS) {
       lastMaintain = now;
+      if (real.due(new Date())) real.apply(traffic.net);
       traffic.maintain(region, offScreen);
     }
     if (more) lastCheck = -Infinity; // carry on next frame
@@ -765,6 +771,14 @@ export function createTrafficLayer(): TrafficLayer {
 
     setDecks(on) {
       decksOn = on;
+      if (map) map.triggerRepaint();
+    },
+
+    setRealTraffic(data) {
+      if (data.incidents || data.corridors) real.setIncidents(data.incidents ?? [], data.corridors ?? []);
+      if (data.sites) real.setSites(data.sites);
+      real.apply(traffic.net);
+      lastMaintain = -Infinity; // top the roads up to their new density soon
       if (map) map.triggerRepaint();
     },
   };

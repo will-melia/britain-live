@@ -367,7 +367,7 @@ export default function UkMap() {
           <input type="checkbox" checked={ships} onChange={(e) => setShips(e.target.checked)} />
           Ships
         </label>
-        <label className="flex cursor-pointer items-center gap-2" title="Simulated traffic: an illustration, not live data. Zoom in close to street level.">
+        <label className="flex cursor-pointer items-center gap-2" title="Simulated traffic: an illustration, not vehicle positions. Shaped by live London road disruptions (TfL) and typical measured speeds on motorways and main roads (National Highways) where available. Zoom in close to street level.">
           <input type="checkbox" checked={cars} onChange={(e) => setCars(e.target.checked)} />
           Cars
           <span className="text-[10px] uppercase tracking-wide opacity-60">Simulated traffic</span>
