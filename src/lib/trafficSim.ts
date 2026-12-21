@@ -22,6 +22,8 @@
 
 import { emptyNetwork, latOf, lonOf, nodeKey, refsAt, type Network, type Road } from "./trafficNetwork.ts";
 import { DUTY_STOP, DUTY_YIELD, JunctionControl, type Junction, type SignState } from "./trafficJunctions.ts";
+import { desiredSpeedMs } from "./speedLimits.ts";
+import { adjustKind, endDwell, JUNCTION_CLEAR_M, newBus, planStop, roadWeight, startDwell, updatePull, type BusState } from "./busService.ts";
 
 export const MAX_CARS = 700;
 
@@ -31,7 +33,8 @@ export const VEHICLE_KINDS: readonly VehicleKind[] = ["hatchback", "saloon", "va
 // What makes each kind drive and look different. Lengths are the typical ones; each vehicle's own length is
 // this times a random factor in lenVar. The Intelligent Driver Model settings: accel and decel are comfortable
 // rates (m/s²), headway the seconds of road kept to the vehicle in front, minGap the bumper-to-bumper gap at a
-// standstill (m), hardBrake the most it will ever brake at. speed is the range of driver speed factors.
+// standstill (m), hardBrake the most it will ever brake at. speed is the range of driver speed factors: the share
+// of the road's speed (speedLimits.ts) a driver goes at. Each kind also has caps of its own there (lorries 56 mph).
 export type VehicleSpec = {
   length: number; // m
   width: number; // m
@@ -45,12 +48,12 @@ export type VehicleSpec = {
   minGap: number;
 };
 export const VEHICLES: Record<VehicleKind, VehicleSpec> = {
-  hatchback: { length: 4.3, width: 1.8, height: 1.4, lenVar: [0.9, 1.15], speed: [0.85, 1.15], accel: 1.6, decel: 2.5, hardBrake: 9, headway: 1.2, minGap: 2 },
-  saloon: { length: 4.7, width: 1.85, height: 1.45, lenVar: [0.95, 1.1], speed: [0.88, 1.15], accel: 1.7, decel: 2.5, hardBrake: 9, headway: 1.2, minGap: 2 },
-  van: { length: 5.4, width: 2, height: 2.1, lenVar: [0.95, 1.1], speed: [0.85, 1.05], accel: 1.3, decel: 2.4, hardBrake: 8, headway: 1.4, minGap: 2.2 },
-  bus: { length: 10.6, width: 2.5, height: 4.3, lenVar: [0.97, 1.05], speed: [0.8, 0.95], accel: 1, decel: 2, hardBrake: 6, headway: 1.6, minGap: 2.5 },
-  lorry: { length: 12, width: 2.5, height: 3.9, lenVar: [0.8, 1.15], speed: [0.8, 0.95], accel: 0.8, decel: 2, hardBrake: 6.5, headway: 1.8, minGap: 3 },
-  motorbike: { length: 2.1, width: 0.8, height: 1.5, lenVar: [0.95, 1.05], speed: [0.95, 1.25], accel: 3, decel: 3.5, hardBrake: 9, headway: 1, minGap: 1.5 },
+  hatchback: { length: 4.3, width: 1.8, height: 1.4, lenVar: [0.9, 1.15], speed: [0.82, 1.07], accel: 1.6, decel: 2.5, hardBrake: 9, headway: 1.2, minGap: 2 },
+  saloon: { length: 4.7, width: 1.85, height: 1.45, lenVar: [0.95, 1.1], speed: [0.85, 1.08], accel: 1.7, decel: 2.5, hardBrake: 9, headway: 1.2, minGap: 2 },
+  van: { length: 5.4, width: 2, height: 2.1, lenVar: [0.95, 1.1], speed: [0.8, 1.02], accel: 1.3, decel: 2.4, hardBrake: 8, headway: 1.4, minGap: 2.2 },
+  bus: { length: 10.6, width: 2.5, height: 4.3, lenVar: [0.97, 1.05], speed: [0.8, 0.97], accel: 1, decel: 2, hardBrake: 6, headway: 1.6, minGap: 2.5 },
+  lorry: { length: 12, width: 2.5, height: 3.9, lenVar: [0.8, 1.15], speed: [0.9, 1], accel: 0.8, decel: 2, hardBrake: 6.5, headway: 1.8, minGap: 3 },
+  motorbike: { length: 2.1, width: 0.8, height: 1.5, lenVar: [0.95, 1.05], speed: [0.9, 1.12], accel: 3, decel: 3.5, hardBrake: 9, headway: 1, minGap: 1.5 },
 };
 export const CAR_LENGTH_M = VEHICLES.hatchback.length;
 
@@ -198,6 +201,7 @@ export type Car = {
   waiting?: BoxPath; // the box it is waiting for
   boxWait?: number; // seconds it has waited for it
   sign?: SignState; // what it has decided about the signal or sign at the junction it is heading for
+  bus?: BusState; // a bus's stops, route and wait (busService.ts)
 };
 
 export type Rng = () => number;
@@ -502,7 +506,8 @@ export class Traffic {
     const dir: 1 | -1 = road.oneway === 0 ? (this.rng() < 0.5 ? 1 : -1) : road.oneway;
     const lane: 1 | -1 = this.rng() < 0.5 ? 1 : -1;
     const s = this.rng() * road.length;
-    const kind = pickKind(road.cls, this.rng());
+    const r = this.rng();
+    const kind = adjustKind(pickKind(road.cls, r), !!road.stops?.length, road.cls !== "service" && road.cls !== "minor", (r * 997) % 1);
     const spec = VEHICLES[kind];
     const len = spec.length * (spec.lenVar[0] + this.rng() * (spec.lenVar[1] - spec.lenVar[0]));
     if (canSpawn) {
@@ -535,6 +540,7 @@ export class Traffic {
       prog: s * dir,
       braking: false,
       brake: 0,
+      bus: kind === "bus" ? newBus() : undefined,
     };
     this.cars.push(car);
     return car;
@@ -615,7 +621,8 @@ export class Traffic {
       let lane = car.lane;
       if (e.road.oneway !== 0 && e.road.width >= 11 && this.rng() < 0.2) lane = (lane * -1) as 1 | -1;
       options.push({ road: e.road, i: e.i, dir: e.dir, lane, dot: e.dot });
-      const w = ((e.dot + 1) ** 3 + 0.02) * (this.leadsNowhere(e.road, e.dir) ? DEAD_END_WEIGHT : 1);
+      const w =
+        ((e.dot + 1) ** 3 + 0.02) * (this.leadsNowhere(e.road, e.dir) ? DEAD_END_WEIGHT : 1) * (car.bus ? roadWeight(e.road.stops, car.bus.route) : 1);
       sum += w;
       weights.push(sum);
     }
@@ -910,6 +917,20 @@ export class Traffic {
 
   private boxWaiting = new Map<number, Car[]>(); // junction point key -> vehicles waiting for it, last step
 
+  // On a wide one-way road the stop may be beside the other lane: move over if there is room, else pass it by.
+  private moveToSide(car: Car, side: 1 | -1): boolean {
+    if (car.road.oneway === 0 || car.road.width < 11 || car.lane === side) return true;
+    if (!this.clearAt(car.road, car.dir, side, car.s, car)) return false;
+    car.lane = side;
+    return true;
+  }
+
+  // May buses use a stop at s on this road? Not if a junction is right beside it: a bus waiting there would block it.
+  private stopUsable(road: Road, s: number): boolean {
+    for (const i of this.junctionsOn(road)) if (Math.abs(road.cum[i] - s) < JUNCTION_CLEAR_M) return false;
+    return true;
+  }
+
   step(dt: number) {
     if (dt <= 0) return;
     this.control.step(dt);
@@ -940,7 +961,7 @@ export class Traffic {
       const spec = VEHICLES[car.kind];
       if (car.next === undefined) car.next = this.choose(car);
       const remaining = car.dir === 1 ? car.road.length - car.s : car.s;
-      let v0 = car.road.speed * car.speedFactor;
+      let v0 = desiredSpeedMs(car.kind, car.road) * car.speedFactor;
       let gap = Infinity;
       let leadV = 0;
       const ahead = i > 0 && cars[i - 1].key === car.key ? cars[i - 1] : null;
@@ -965,6 +986,31 @@ export class Traffic {
       } else {
         // Dead end: pull up at the end, as if behind a parked car there.
         gap = remaining - car.len / 2 + spec.minGap - DEAD_END_STOP_M;
+      }
+      if (car.bus && car.leaving === undefined) {
+        const b = car.bus;
+        if (b.dwell > 0) {
+          // Standing at a stop: the wait runs down, and the bus pulls out when it is over.
+          b.dwell -= dt;
+          car.v = 0;
+          car.braking = true;
+          car.brake = easeBrake(car.brake, true, dt);
+          if (b.dwell <= 0) endDwell(b);
+          continue;
+        }
+        const plan = planStop(car, spec.minGap, dt, this.rng, (st, side) => this.stopUsable(car.road, st.s) && this.moveToSide(car, side));
+        if (plan) {
+          if (plan.arrived) {
+            startDwell(b, this.rng);
+            car.v = 0;
+            continue;
+          }
+          if (plan.gap < gap) {
+            gap = plan.gap;
+            leadV = 0;
+          }
+        }
+        updatePull(car, laneOffset(car.road, car.lane, spec.width), spec.width, !!plan?.near);
       }
       if (car.leaving === undefined) {
         const box = this.boxGap(car, ahead, held, dt);
@@ -1006,7 +1052,7 @@ export class Traffic {
       const settle = Math.exp(-dt * SETTLE_PER_S);
       car.jx *= settle;
       car.jy *= settle;
-      const want = laneOffset(car.road, car.lane, VEHICLES[car.kind].width);
+      const want = laneOffset(car.road, car.lane, VEHICLES[car.kind].width) + (car.bus?.pull ?? 0);
       const d = want - car.offset;
       const max = LANE_SPEED * dt;
       car.offset += Math.abs(d) <= max ? d : Math.sign(d) * max;

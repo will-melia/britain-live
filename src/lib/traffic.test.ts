@@ -24,8 +24,8 @@ const tileOf = (lon: number, lat: number) => ({
   x: Math.floor(mercX(lon) * 2 ** Z),
   y: Math.floor(mercY(lat) * 2 ** Z),
 });
-// A short road heading east in central London, about 550 m long.
-const lat = 51.5;
+// A short road heading east, about 550 m long, in the Surrey countryside (central London would be 20 mph).
+const lat = 51.2;
 const road = (lon0: number, lon1: number, over: Partial<RoadFeature> = {}): RoadFeature => ({
   cls: "minor",
   oneway: 0,
@@ -414,7 +414,10 @@ test("a fill spawns vehicles of the mix for its road: only small ones on a servi
   assert.ok(a.cars.some((c) => c.kind === "van"));
 
   const b = new Traffic(seeded());
-  b.setNetwork(parallel(30, { cls: "trunk", oneway: 1 }), region);
+  const trunk = parallel(30, { cls: "trunk", oneway: 1 });
+  // Buses keep to roads with bus stops, so give these some.
+  for (const r of trunk.roads) r.stops = [{ id: r.n, s: r.length / 2, dir: 1, side: 1, x: r.xs[0], y: r.ys[0], fx: 1, fy: 0 }];
+  b.setNetwork(trunk, region);
   const kinds = new Set(b.cars.map((c) => c.kind));
   assert.ok(b.cars.length > 100, `${b.cars.length} vehicles`);
   for (const k of VEHICLE_KINDS) assert.ok(kinds.has(k), `a ${k} on the trunk road`);
