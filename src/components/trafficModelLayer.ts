@@ -24,6 +24,8 @@ import { RealTrafficOverlay, type RealData } from "@/lib/trafficRealApply";
 import { buildVehicleModel, VEHICLE_COLOURS } from "./trafficVehicleModels";
 import { createJunctionDisplay } from "./trafficSignalModels";
 import { DECK_COLOURS, edgesM } from "./streetStyle";
+import { buildTileTramLines, joinTramLines, type TramLine } from "@/lib/trafficTrams";
+import { RoadUsers } from "./trafficRoadUsersLayer";
 
 export const TRAFFIC_LAYER = "traffic-3d";
 const MAX_STOPS = 600; // bus stops drawn at once
@@ -68,7 +70,8 @@ const BEAM_LEN_M = 13;
 const BEAM_LEN_BIKE_M = 8;
 const BEAM_LIFT_M = 0.2; // above the road, to stay clear of it in the depth buffer
 
-const ROAD_FILTER: maplibregl.FilterSpecification = ["match", ["get", "class"], ROAD_CLASSES, true, false];
+// The roads, and the tram and light rail lines (class "transit") the trams run on.
+const ROAD_FILTER: maplibregl.FilterSpecification = ["match", ["get", "class"], [...ROAD_CLASSES, "transit"], true, false];
 // What else is read from the same tiles: bus stops (poi), built-up land (landuse) and buildings, for the bus
 // stops and speed limits. Nothing is fetched for them: they are in the tiles the map already has.
 const BUS_FILTER: maplibregl.FilterSpecification = ["all", ["==", ["get", "class"], "bus"], ["==", ["get", "subclass"], "bus_stop"]];
@@ -156,6 +159,7 @@ function toRoadFeatures(features: maplibregl.GeoJSONFeature[], tile: TileId): Ro
       out.push({
         cls: p.class,
         subclass: p.subclass,
+        service: p.service,
         access: p.access,
         brunnel: p.brunnel,
         expressway: Number(p.expressway) === 1,
@@ -199,10 +203,13 @@ function beamGeometry(): THREE.BufferGeometry {
 // by a level that is the same for every vehicle (uHead, uTail) plus, for tail lamps, the vehicle's own brake
 // level (the per-instance attribute "brake"). The glow is added to the emissive term, so the instance's body
 // colour does not tint it, and lamp vertices keep their own colour.
-function addLampGlow(material: THREE.MeshStandardMaterial, uniforms: { uHead: { value: number }; uTail: { value: number } }) {
+// Lamp 3 is an emergency light: it flashes blue (alternating between the two sides of the vehicle) at all hours,
+// by the clock uFlash (seconds).
+function addLampGlow(material: THREE.MeshStandardMaterial, uniforms: { uHead: { value: number }; uTail: { value: number }; uFlash: { value: number } }) {
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uHead = uniforms.uHead;
     shader.uniforms.uTail = uniforms.uTail;
+    shader.uniforms.uFlash = uniforms.uFlash;
     shader.vertexShader = shader.vertexShader
       .replace(
         "#include <common>",
@@ -211,6 +218,7 @@ function addLampGlow(material: THREE.MeshStandardMaterial, uniforms: { uHead: { 
         attribute float brake;
         uniform float uHead;
         uniform float uTail;
+        uniform float uFlash;
         varying vec3 vLamp;`,
       )
       .replace(
@@ -220,7 +228,11 @@ function addLampGlow(material: THREE.MeshStandardMaterial, uniforms: { uHead: { 
         if (lamp > 0.5) {
           vColor.rgb = color.rgb;
           if (lamp < 1.5) vLamp = vec3(1.0, 0.92, 0.72) * (uHead * 2.2);
-          else vLamp = vec3(1.0, 0.07, 0.04) * (min(1.0, uTail + brake) * 2.4);
+          else if (lamp < 2.5) vLamp = vec3(1.0, 0.07, 0.04) * (min(1.0, uTail + brake) * 2.4);
+          else {
+            float on = step(0.0, sin(uFlash * 14.0 + (position.x > 0.0 ? 0.0 : 3.14159)));
+            vLamp = vec3(0.12, 0.38, 1.0) * (0.25 + 3.2 * on);
+          }
         }`,
       );
     shader.fragmentShader = shader.fragmentShader
@@ -310,9 +322,10 @@ export function createTrafficLayer(): TrafficLayer {
   const slots: Slot[] = [];
   const slotOf = {} as Record<VehicleKind, Slot>;
   let material: THREE.MeshStandardMaterial | null = null;
+  let roadUsers: RoadUsers | null = null; // the pedestrians and trams
   let beams: THREE.InstancedMesh | null = null;
   let beamMaterial: THREE.MeshBasicMaterial | null = null;
-  const lampUniforms = { uHead: { value: 0 }, uTail: { value: 0 } };
+  const lampUniforms = { uHead: { value: 0 }, uTail: { value: 0 }, uFlash: { value: 0 } };
   const lamps: LampLevels = { head: 0, tail: 0 };
   let night = 0;
   let clockOffsetMs = 0;
@@ -389,7 +402,7 @@ export function createTrafficLayer(): TrafficLayer {
   // only part loaded (zoomed in close, MapLibre loads small tiles near the camera, so the cells round the view
   // are never fully loaded) is built from the part it has, and built again as more of it loads: road ids are
   // stable, so vehicles carry on along the new copy (Traffic.setNetwork).
-  type Cell = { roads: Road[]; used: number; done: boolean; sig: string; ver: number };
+  type Cell = { roads: Road[]; trams: TramLine[]; used: number; done: boolean; sig: string; ver: number };
   const cellRoads = new Map<string, Cell>();
   let cellVer = 0;
   const decoded = new Map<string, RoadFeature[]>(); // a map tile's road lines, read while building cells
@@ -597,7 +610,14 @@ export function createTrafficLayer(): TrafficLayer {
         }
         for (const f of list) features.push(f);
       }
-      cellRoads.set(tileKey(cell), { roads: buildTileRoads(cell, features, { builtUp: built, stops: stopIndex }), used: start, done: !!full, sig, ver: ++cellVer });
+      cellRoads.set(tileKey(cell), {
+        roads: buildTileRoads(cell, features, { builtUp: built, stops: stopIndex }),
+        trams: buildTileTramLines(cell, features),
+        used: start,
+        done: !!full,
+        sig,
+        ver: ++cellVer,
+      });
     }
     // Read tiles are only needed while their cells are built; a later load brings them back.
     if (decoded.size > KEEP_DECODED) decoded.clear();
@@ -630,6 +650,7 @@ export function createTrafficLayer(): TrafficLayer {
       traffic.setNetwork(net);
       real.apply(net);
       collectStops(net);
+      roadUsers?.setNetwork(net, joinTramLines(have.map((k) => cellRoads.get(k)!.trams)));
       ({ spans, spanOf } = bridgeSpans(net));
       const live = new Set(spans.map((s) => s.key));
       for (const k of endHeights.keys()) if (!live.has(k)) endHeights.delete(k);
@@ -642,6 +663,7 @@ export function createTrafficLayer(): TrafficLayer {
       lastMaintain = now;
       if (real.due(new Date())) real.apply(traffic.net);
       traffic.maintain(region, offScreen, trafficDemand(Date.now() + clockOffsetMs));
+      roadUsers?.maintain(now, region, map.getZoom(), offScreen);
     }
     if (more) lastCheck = -Infinity; // carry on next frame
     return more;
@@ -732,6 +754,8 @@ export function createTrafficLayer(): TrafficLayer {
         slots.push(slot);
         slotOf[kind] = slot;
       }
+      roadUsers = new RoadUsers(scene, material);
+      traffic.crossings = roadUsers.crossings;
       // The headlight beams: one mesh, one instance per vehicle, drawn only while the lights are on.
       beamMaterial = new THREE.MeshBasicMaterial({
         vertexColors: true,
@@ -780,6 +804,7 @@ export function createTrafficLayer(): TrafficLayer {
       if (raf) cancelAnimationFrame(raf);
       m.off("sourcedata", onSourceData);
       for (const slot of slots) slot.mesh.geometry.dispose();
+      roadUsers?.dispose();
       beams?.geometry.dispose();
       beamMaterial?.dispose();
       junctionDisplay?.dispose();
@@ -809,6 +834,7 @@ export function createTrafficLayer(): TrafficLayer {
       updateDecks(now);
       traffic.setClock(Date.now() / 1000); // the lights run on wall time: the same for every visitor
       traffic.step(dt);
+      roadUsers?.step(dt, traffic.cars, map.getZoom());
       frame++;
 
       const c = maplibregl.MercatorCoordinate.fromLngLat(map.getCenter());
@@ -822,6 +848,7 @@ export function createTrafficLayer(): TrafficLayer {
       lampLevels(night, lamps);
       lampUniforms.uHead.value = lamps.head;
       lampUniforms.uTail.value = lamps.tail;
+      lampUniforms.uFlash.value = (now / 1000) % 1000;
       ambient.intensity = AMBIENT_DAY + (AMBIENT_NIGHT - AMBIENT_DAY) * night;
       ambient.color.setRGB(1 + (NIGHT_TINT.r - 1) * night, 1 + (NIGHT_TINT.g - 1) * night, 1 + (NIGHT_TINT.b - 1) * night);
       sun.intensity = SUN_DAY + (SUN_NIGHT - SUN_DAY) * night;
@@ -871,11 +898,12 @@ export function createTrafficLayer(): TrafficLayer {
         const palette = VEHICLE_COLOURS[car.kind];
         slot.mesh.setMatrixAt(slot.count, basis);
         slot.mesh.setColorAt(slot.count, palette[car.colour % palette.length]);
-        slot.brake.array[slot.count] = car.brake;
+        // A cyclist's rear light is on at night, like a small steady lamp.
+        slot.brake.array[slot.count] = car.kind === "cyclist" ? Math.max(car.brake, lamps.head * 0.8) : car.brake;
         if (withBeams) {
           // The wedge starts at the nose: sideways across the vehicle's width, along the ground the way it faces.
           const spec = VEHICLES[car.kind];
-          const reach = (car.kind === "motorbike" ? BEAM_LEN_BIKE_M : BEAM_LEN_M) * size;
+          const reach = (car.kind === "motorbike" || car.kind === "cyclist" ? BEAM_LEN_BIKE_M : BEAM_LEN_M) * size;
           const half = (car.len / 2) * size;
           beamX.set(colX.x * spec.width * 0.9, colX.y * spec.width * 0.9, 0);
           beamZ.set(pose.fx * reach, pose.fy * reach, 0);
@@ -890,6 +918,13 @@ export function createTrafficLayer(): TrafficLayer {
         n++;
       }
       shown = n;
+      roadUsers?.draw({
+        dt,
+        frame,
+        zoom: map.getZoom(),
+        origin,
+        groundAt: (x, y) => map.queryTerrainElevation([lonOf(x), latOf(y)]) ?? null,
+      });
       for (const { mesh, count, brake } of slots) {
         mesh.count = count;
         mesh.visible = count > 0;
@@ -921,7 +956,7 @@ export function createTrafficLayer(): TrafficLayer {
       renderer.render(scene, camera);
 
       // Keep the cars moving. Nothing to animate: no extra frames (map moves and tile loads still draw).
-      if (n > 0) askForFrame();
+      if (n > 0 || (roadUsers && roadUsers.count.peds + roadUsers.count.trams > 0)) askForFrame();
       else if (busy && !removed) map.triggerRepaint();
     },
 

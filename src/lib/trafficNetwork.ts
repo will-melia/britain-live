@@ -16,6 +16,7 @@ type Pt = [number, number];
 export type RoadFeature = {
   cls: string;
   subclass?: string;
+  service?: string; // for rail and transit lines: siding, yard, crossover and so on
   access?: string;
   brunnel?: string;
   expressway?: boolean; // one carriageway of a dual carriageway, as the tiles flag it
