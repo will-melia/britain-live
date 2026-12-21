@@ -14,6 +14,7 @@ import {
 import { bridgeSpans, deckHeight, type Span } from "@/lib/bridges";
 import { carPose, lampLevels, MAX_CARS, Traffic, VEHICLES, VEHICLE_KINDS, type LampLevels, type Pose, type VehicleKind } from "@/lib/trafficSim";
 import { buildVehicleModel, VEHICLE_COLOURS } from "./trafficVehicleModels";
+import { createJunctionDisplay } from "./trafficSignalModels";
 import { DECK_COLOURS, edgesM } from "./streetStyle";
 
 export const TRAFFIC_LAYER = "traffic-3d";
@@ -254,6 +255,7 @@ export function createTrafficLayer(): TrafficLayer {
   const lamps: LampLevels = { head: 0, tail: 0 };
   let night = 0;
   let removed = false;
+  let junctionDisplay: ReturnType<typeof createJunctionDisplay> | null = null;
 
   // Bridges in the current network, the ground height at each one's ends (by span key), and their decks.
   let spans: Span[] = [];
@@ -604,6 +606,7 @@ export function createTrafficLayer(): TrafficLayer {
       deckMesh = new THREE.Mesh(new THREE.BufferGeometry(), deckMaterial);
       deckMesh.frustumCulled = false;
       scene.add(deckMesh);
+      junctionDisplay = createJunctionDisplay(scene);
       m.on("sourcedata", onSourceData);
     },
 
@@ -614,6 +617,7 @@ export function createTrafficLayer(): TrafficLayer {
       for (const slot of slots) slot.mesh.geometry.dispose();
       beams?.geometry.dispose();
       beamMaterial?.dispose();
+      junctionDisplay?.dispose();
       deckMesh?.geometry.dispose();
       deckMaterial?.dispose();
       material?.dispose();
@@ -635,6 +639,7 @@ export function createTrafficLayer(): TrafficLayer {
       lastFrame = now;
       const busy = updateNetwork(now);
       updateDecks(now);
+      traffic.setClock(Date.now() / 1000); // the lights run on wall time: the same for every visitor
       traffic.step(dt);
       frame++;
 
@@ -730,6 +735,18 @@ export function createTrafficLayer(): TrafficLayer {
         beams.visible = withBeams && n > 0;
         if (withBeams) beams.instanceMatrix.needsUpdate = true;
       }
+
+      junctionDisplay?.update({
+        junctions: traffic.junctions(),
+        control: traffic.control,
+        centre: origin,
+        radiusM: region.radiusM,
+        origin,
+        zoom: map.getZoom(),
+        night,
+        frame,
+        groundAt: (x, y) => map.queryTerrainElevation([lonOf(x), latOf(y)]) ?? null,
+      });
 
       renderer.resetState();
       renderer.render(scene, camera);
