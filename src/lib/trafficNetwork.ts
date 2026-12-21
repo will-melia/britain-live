@@ -90,7 +90,8 @@ export type Road = {
   builtUp: boolean;
   stops?: RoadStop[]; // bus stops on it, by distance along (busStops.ts)
   busRoutes?: RoadRoutes; // London bus routes along it, once known (busRouteMatch.ts)
-  density: number; // cars per kilometre per direction
+  density: number; // cars per kilometre per direction, at the busiest hour of the week
+  timed?: boolean; // density is measured traffic for the hour shown (trafficRealApply.ts): not scaled by time of day
   oneway: 0 | 1 | -1;
   bridge: boolean; // carried on a bridge: the terrain under it is the valley or river, not the deck
   box: [number, number, number, number]; // Mercator x0, y0, x1, y1

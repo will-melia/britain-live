@@ -95,7 +95,7 @@ export class RoadUsers {
 
   step(dt: number, cars: readonly Car[], zoom: number) {
     if (zoom >= PED_MIN_ZOOM) this.pedestrians.step(dt, cars);
-    this.trams.step(dt);
+    this.trams.step(dt, cars);
   }
 
   // Sets the instance matrices from the simulations' state.
@@ -142,12 +142,12 @@ export class RoadUsers {
         sectionPose(tram, k, this.tramPose);
         const pose = this.tramPose;
         // The ground under this section, looked up every so often and followed a little each frame.
-        if (Number.isNaN(tram.gs[k]) || (f.frame + tram.id * 7 + k * 5) % HEIGHT_EVERY === 0) {
+        if (f.dt >= 0.1 || Number.isNaN(tram.gs[k]) || (f.frame + tram.id * 7 + k * 5) % HEIGHT_EVERY === 0) {
           const h = f.groundAt(pose.x, pose.y);
           if (h != null) tram.gs[k] = h;
         }
         if (!Number.isNaN(tram.gs[k]))
-          tram.hs[k] = Number.isNaN(tram.hs[k]) ? tram.gs[k] : tram.hs[k] + (tram.gs[k] - tram.hs[k]) * (1 - Math.exp(-f.dt * HEIGHT_EASE_PER_S));
+          tram.hs[k] = f.dt >= 0.1 || Number.isNaN(tram.hs[k]) ? tram.gs[k] : tram.hs[k] + (tram.gs[k] - tram.hs[k]) * (1 - Math.exp(-f.dt * HEIGHT_EASE_PER_S));
         colX.set(pose.fy * perM, -pose.fx * perM, 0);
         colY.set(0, 0, perM);
         colZ.set(pose.fx * perM, pose.fy * perM, 0);
@@ -172,11 +172,11 @@ export class RoadUsers {
   }
 
   private height(p: { id: number; h?: number; groundH?: number }, x: number, y: number, f: RoadUsersFrame) {
-    if (p.groundH === undefined || (f.frame + p.id) % HEIGHT_EVERY === 0) {
+    if (f.dt >= 0.1 || p.groundH === undefined || (f.frame + p.id) % HEIGHT_EVERY === 0) {
       const h = f.groundAt(x, y);
       if (h != null) p.groundH = h;
     }
-    if (p.groundH !== undefined) p.h = p.h === undefined ? p.groundH : p.h + (p.groundH - p.h) * (1 - Math.exp(-f.dt * HEIGHT_EASE_PER_S));
+    if (p.groundH !== undefined) p.h = f.dt >= 0.1 || p.h === undefined ? p.groundH : p.h + (p.groundH - p.h) * (1 - Math.exp(-f.dt * HEIGHT_EASE_PER_S));
   }
 
   dispose() {

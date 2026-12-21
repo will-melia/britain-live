@@ -290,7 +290,8 @@ const crossingSetup = () => {
 };
 
 test("cars stop for a walker on a crossing, and go on when they are across", () => {
-  const { p, t, car, ped } = crossingSetup();
+  const { r, p, t, car, ped } = crossingSetup();
+  r.speed = 13; // fast enough that the car gets to the crossing before the walker is over, so it has to stop
   // Far enough off to stop: the walker steps out and a zone appears.
   Object.assign(car, { s: 255, v: 9 });
   p.step(0.3, t.cars);

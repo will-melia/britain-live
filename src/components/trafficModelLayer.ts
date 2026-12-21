@@ -51,6 +51,7 @@ const KEEP_CELLS = 400; // cells kept in memory once built
 const KEEP_DECODED = 60; // read map tiles kept between frames while cells are built
 const TARGET_FPS = 60; // the cars' frame rate cap, on displays faster than this
 const HEIGHT_EVERY = 20; // frames between ground-height lookups for each car
+const HEIGHT_MAX_AGE_MS = 1000; // and never longer than this between them, however slow the frames
 const HEIGHT_EASE_PER_S = 4; // how fast the drawn height follows the last lookup, so cars glide over bumps, not hop
 // Bridge decks: level between where each bridge meets the ground (see bridges.ts), drawn as slabs.
 const DECK_TOP_M = 0.3; // the deck's surface above the ground at its ends, to stay clear of the terrain
@@ -341,6 +342,9 @@ export function createTrafficLayer(): TrafficLayer {
   const lamps: LampLevels = { head: 0, tail: 0 };
   let night = 0;
   let clockOffsetMs = 0;
+  // Time of day (measured traffic and the demand profile) follows the clock shown; live incidents only near real time.
+  const shownMs = () => Date.now() + clockOffsetMs;
+  const applyReal = () => real.apply(traffic.net, new Date(shownMs()), new Date());
   let removed = false;
   let junctionDisplay: ReturnType<typeof createJunctionDisplay> | null = null;
 
@@ -660,7 +664,7 @@ export function createTrafficLayer(): TrafficLayer {
       netKey = key;
       const net = joinTiles(have.map((k) => cellRoads.get(k)!.roads));
       traffic.setNetwork(net);
-      real.apply(net);
+      applyReal();
       busRoutes.apply(net);
       traffic.addBuses();
       collectStops(net);
@@ -675,9 +679,9 @@ export function createTrafficLayer(): TrafficLayer {
     }
     if (now - lastMaintain > MAINTAIN_MS) {
       lastMaintain = now;
-      if (real.due(new Date())) real.apply(traffic.net);
+      if (real.due(new Date(shownMs()), new Date())) applyReal();
       busRoutes.request(region);
-      traffic.maintain(region, offScreen, trafficDemand(Date.now() + clockOffsetMs));
+      traffic.maintain(region, offScreen, trafficDemand(shownMs()));
       roadUsers?.maintain(now, region, map.getZoom(), offScreen);
     }
     if (more) lastCheck = -Infinity; // carry on next frame
@@ -771,6 +775,7 @@ export function createTrafficLayer(): TrafficLayer {
       }
       roadUsers = new RoadUsers(scene, material);
       traffic.crossings = roadUsers.crossings;
+      traffic.trams = roadUsers.trams; // cars and trams give way to each other on shared streets
       // The headlight beams: one mesh, one instance per vehicle, drawn only while the lights are on.
       beamMaterial = new THREE.MeshBasicMaterial({
         vertexColors: true,
@@ -879,6 +884,9 @@ export function createTrafficLayer(): TrafficLayer {
       }
       if (beamMaterial) beamMaterial.color.setScalar(lamps.head * 0.8);
 
+      // At a crawl (slow GPU, software rendering) "every so many frames" can be a minute, and cars sat metres under
+      // terrain that had loaded since: then look every frame and take the height as it is.
+      const slow = dt >= 0.1;
       for (const slot of slots) slot.count = 0;
       blinds?.begin();
       let n = 0;
@@ -895,12 +903,13 @@ export function createTrafficLayer(): TrafficLayer {
           car.groundH = deck - DECK_TOP_M;
           car.h = deck;
         } else {
-          if (car.groundH === undefined || (frame + car.id) % HEIGHT_EVERY === 0) {
+          if (car.groundH === undefined || (frame + car.id) % HEIGHT_EVERY === 0 || now - (car.lookedAt ?? 0) > HEIGHT_MAX_AGE_MS) {
+            car.lookedAt = now;
             const h = map.queryTerrainElevation([lonOf(pose.x), latOf(pose.y)]);
             if (h != null) car.groundH = h;
           }
           if (car.groundH !== undefined)
-            car.h = car.h === undefined ? car.groundH : car.h + (car.groundH - car.h) * (1 - Math.exp(-dt * HEIGHT_EASE_PER_S));
+            car.h = slow || car.h === undefined ? car.groundH : car.h + (car.groundH - car.h) * (1 - Math.exp(-dt * HEIGHT_EASE_PER_S));
         }
         const perM = car.road.perM;
         const slot = slotOf[car.kind];
@@ -1001,7 +1010,7 @@ export function createTrafficLayer(): TrafficLayer {
     setRealTraffic(data) {
       if (data.incidents || data.corridors) real.setIncidents(data.incidents ?? [], data.corridors ?? []);
       if (data.sites) real.setSites(data.sites);
-      real.apply(traffic.net);
+      applyReal();
       lastMaintain = -Infinity; // top the roads up to their new density soon
       if (map) map.triggerRepaint();
     },
