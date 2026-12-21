@@ -9,7 +9,13 @@ export async function GET() {
     return Response.json({ error: error ?? "no data yet" }, { status: 503 });
   }
   return Response.json(
-    { ...snapshot, ageSec: Math.round((Date.now() - Date.parse(snapshot.fetchedAt)) / 1000), stale, error },
+    {
+      ...snapshot,
+      licence: "ODbL 1.0 (https://opendatacommons.org/licenses/odbl/1-0/). Aircraft data from adsb.lol, https://adsb.lol.",
+      ageSec: Math.round((Date.now() - Date.parse(snapshot.fetchedAt)) / 1000),
+      stale,
+      error,
+    },
     { headers: { "Cache-Control": "no-store" } },
   );
 }

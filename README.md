@@ -10,11 +10,11 @@ A live digital twin of Britain on one map (planes, weather, power grid, rivers) 
 
 ## Data feeds and licences
 
-Licences checked 2026-12-15. This is not legal advice; recheck before charging money, running ads, or scaling. Full text and attribution per feed: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Licences checked 2026-12-15. This is not legal advice; recheck before charging money, running ads, or scaling. Full text and attribution per feed: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The public version is the `/licences` page of the site. The site must stay free of adverts, payments and paid features while it uses free, non-commercial feeds (Open-Meteo free API, Open Waters personal tier, AISHub).
 
 | Layer | Source | Licence | Poll |
 |---|---|---|---|
-| Planes | adsb.lol (provider under review) | ODbL 1.0 | tbd, set from the key's quota |
+| Planes | adsb.lol | ODbL 1.0 | cache 6 min on the anonymous key |
 | Weather | Open-Meteo | CC BY 4.0 (free API is non-commercial) | 15 min |
 | Grid carbon | Carbon Intensity API / NESO | CC BY 4.0 | 30 min |
 | Grid generation, demand | Elexon BMRS | BMRS licence | 30 min |
@@ -25,6 +25,7 @@ Licences checked 2026-12-15. This is not legal advice; recheck before charging m
 | Rain radar, fog, cloud | Met Office open data (radar composite, UKV 2 km model) | CC BY-SA 4.0 | radar 5 min check, model hourly |
 | National Rail trains (moving along the track, estimated between stations: arrows far out, 3D trains close in; Great Britain) | Network Rail Train Movements and CORPUS; station positions from NaPTAN (bundled, rebuild with `node scripts/build-stations.mjs`) | OGL v3.0; CORPUS has its own data sharing agreement. UK use only | Live stream, one connection per server |
 | Train and tram track geometry (bundled, rebuild with `node scripts/build-rail.mjs`) | OpenStreetMap | ODbL 1.0 | build-time only |
+| Ships | Open Waters AIS (AISHub, BarentsWatch, volunteer receivers) | Per source; free for non-commercial use with a free personal token | 60 s cache, 1 call a minute |
 | Map | OpenFreeMap, OpenStreetMap | ODbL 1.0 | browser loads tiles |
 
 ## Local setup
@@ -34,6 +35,8 @@ npm install
 npm run dev
 # open http://localhost:3000
 ```
+
+Keys go in `.env.local` (see `.env.example`): `ADSB_API_KEY`, `OPEN_WATERS_TOKEN`, `TFL_APP_KEY`, `FEED_CONTACT`.
 
 The map style URL is set by `NEXT_PUBLIC_MAP_STYLE_URL` and defaults to OpenFreeMap, so the tile provider can be swapped or self-hosted.
 
