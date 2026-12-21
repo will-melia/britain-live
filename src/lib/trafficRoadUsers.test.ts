@@ -522,6 +522,26 @@ test("a tram carries on from one line to the next, its three sections following 
   assert.ok(onSecond, "it crossed on to the second line");
 });
 
+test("a tram stays on its track when the cell is built again with the line cut into pieces", () => {
+  const whole = joinTramLines([buildTileTramLines(mcrTile, [tramLine(-300, 300, 0)])]);
+  const t = new Trams(seeded(4));
+  t.setNetwork(whole, tramRegion);
+  assert.equal(t.trams.length, 1);
+  const tram = t.trams[0];
+  const before = { x: 0, y: 0, fx: 0, fy: 0 };
+  sectionPose(tram, 1, before);
+  t.setNetwork(joinTramLines([buildTileTramLines(mcrTile, [tramLine(-300, -40, 0), tramLine(-40, 90, 0), tramLine(90, 300, 0)])]));
+  assert.equal(t.trams[0], tram, "still there");
+  assert.ok(t.net.lines.includes(tram.line));
+  const after = { x: 0, y: 0, fx: 0, fy: 0 };
+  sectionPose(tram, 1, after);
+  assert.ok(Math.hypot(after.x - before.x, after.y - before.y) / tram.line.perM < 0.5, "in the same place");
+  assert.ok(before.fx * after.fx + before.fy * after.fy > 0.99, "facing the same way");
+  // And a track that has gone takes its tram with it.
+  t.setNetwork(joinTramLines([buildTileTramLines(mcrTile, [tramLine(-300, 300, 50)])]));
+  assert.equal(t.trams.length, 0);
+});
+
 test("trams keep a gap to the tram ahead", () => {
   const net = joinTramLines([buildTileTramLines(mcrTile, [tramLine(-600, 600, 0)])]);
   const t = new Trams(seeded(2));

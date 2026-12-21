@@ -254,6 +254,7 @@ const TRAM_MIN_GAP = 6;
 const TERMINUS_WAIT_S: [number, number] = [8, 16];
 const LOOK_M = 3;
 const SPAWN_APART_M = 90; // not nearer than this to another tram on the same line
+const REATTACH_M = 2; // a tram follows its track onto a re-cut line this close
 
 export type TramNext = { line: TramLine; i: number; dir: 1 | -1 };
 type TramPrev = { line: TramLine; s: number; dir: 1 | -1; entry: number };
@@ -343,7 +344,7 @@ export class Trams {
     };
     this.trams = this.trams.filter((t) => {
       const line = inNet(t.line);
-      if (!line) return false;
+      if (!line) return this.reattach(t);
       t.line = line;
       const nx = t.next ? inNet(t.next.line) : null;
       t.next = nx ? { ...t.next!, line: nx } : undefined; // chosen again
@@ -355,6 +356,48 @@ export class Trams {
       return true;
     });
     if (region) this.maintain(region, canSpawn);
+  }
+
+  // A tram whose line is gone: a cell built again from finer map tiles cuts the same track into other pieces.
+  // Puts it on the line now under it, running the same way. False if there is no track there any more.
+  private reattach(t: Tram): boolean {
+    const perM = t.line.perM;
+    pointOnLine(t.line, t.s, P);
+    pointOnLine(t.line, t.s - t.dir * LOOK_M, Q);
+    let hx = P[0] - Q[0];
+    let hy = P[1] - Q[1];
+    const hl = Math.hypot(hx, hy) || 1;
+    hx /= hl;
+    hy /= hl;
+    let best = REATTACH_M;
+    let found: { line: TramLine; s: number; dir: 1 | -1 } | null = null;
+    for (const l of this.net.lines) {
+      for (let i = 0; i + 1 < l.xs.length; i++) {
+        const dx = l.xs[i + 1] - l.xs[i];
+        const dy = l.ys[i + 1] - l.ys[i];
+        const len = Math.hypot(dx, dy);
+        if (!len) continue;
+        const dot = (dx * hx + dy * hy) / len;
+        if (Math.abs(dot) < 0.8) continue;
+        const u = Math.min(1, Math.max(0, ((P[0] - l.xs[i]) * dx + (P[1] - l.ys[i]) * dy) / (len * len)));
+        const d = Math.hypot(l.xs[i] + dx * u - P[0], l.ys[i] + dy * u - P[1]) / perM;
+        if (d >= best) continue;
+        best = d;
+        found = { line: l, s: l.cum[i] + (l.cum[i + 1] - l.cum[i]) * u, dir: dot > 0 ? 1 : -1 };
+      }
+    }
+    if (!found) return false;
+    t.line = found.line;
+    t.s = found.s;
+    t.dir = found.dir;
+    t.colour = found.line.colour;
+    t.next = undefined;
+    // The line behind it, so the rear sections follow the track back and do not bunch up at this piece's start.
+    const back = this.choose({ ...t, dir: (t.dir * -1) as 1 | -1 });
+    t.prev = back
+      ? { line: back.line, s: back.line.cum[back.i], dir: (back.dir * -1) as 1 | -1, entry: t.dir === 1 ? 0 : t.line.length }
+      : undefined;
+    return true;
   }
 
   clear() {
