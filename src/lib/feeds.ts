@@ -85,8 +85,9 @@ export const ENV_AGENCY = {
 } as const;
 
 // TfL Unified API arrival predictions (London only, OGL v2.0 with TfL amendments). Not GPS
-// positions. Used without a key for now; register before any public launch (the licence applies
-// from registration). Attribution: "Powered by TfL Open Data".
+// positions. The licence applies from registration, so register a free app key at
+// api-portal.tfl.gov.uk and set TFL_APP_KEY in .env.local before any public launch (server-side
+// only; tflUrl adds it). Attribution: "Powered by TfL Open Data".
 export const TFL = {
   baseUrl: "https://api.tfl.gov.uk",
   modes: ["tube", "overground", "elizabeth-line", "tram"],
@@ -121,17 +122,19 @@ export const NWR_MOVEMENTS = {
   tflOperators: ["30", "33"],
 } as const;
 
-// Open Waters AIS (ships). Anonymous access is free for non-commercial use only (pages read
-// 2026-12-16): a paid plan is needed before ads or charging. Rules: context/data-feeds.md.
+// Open Waters AIS (ships). Free for non-commercial use (no ads, no payments, no paid features):
+// a paid plan is needed before any of those. Rules: context/data-feeds.md.
 export const OPEN_WATERS = {
   baseUrl: "https://ais.openwaters.io",
-  // [minLat, minLon, maxLat, maxLon]. Anonymous area queries are capped at 100 square degrees,
-  // so the UK is two boxes.
-  boxes: [
+  // [minLat, minLon, maxLat, maxLon]. The free personal token (OPEN_WATERS_TOKEN, never expires)
+  // allows areas up to 400 square degrees, so the UK is one box. Without a token, areas are capped
+  // at 100 square degrees, so the UK is two boxes.
+  boxes: [[49.8, -8.7, 60.9, 2]],
+  boxesAnonymous: [
     [49.8, -8.7, 55, 2],
     [55, -8.7, 60.9, 2],
   ],
-  // Two calls a minute at most; the anonymous limit is 20 area queries a minute.
+  // One call a minute with the token (two without; the anonymous limit is 20 area queries a minute).
   cacheTtlMs: 60_000,
   retryAfterFailMs: 2 * 60_000,
   maxPositionAgeMs: 30 * 60_000,
@@ -164,3 +167,11 @@ export const TRAFFIC_REAL = {
     "Powered by TfL Open Data. Contains OS data © Crown copyright and database rights 2016 and Geomni UK Map data © and database rights [2019].",
   attributionNh: "Contains National Highways data © Crown copyright, licensed under the Open Government Licence v3.0.",
 } as const;
+
+// Adds the registered app key (if set) to a TfL URL. Server-side only: never ship the key to a browser.
+// In production the TfL layer stays off until a key is set: the licence applies from registration.
+export function tflUrl(path: string): string {
+  const key = process.env.TFL_APP_KEY;
+  if (!key && process.env.NODE_ENV === "production") throw new Error("TfL layer off: set TFL_APP_KEY (register first)");
+  return `${TFL.baseUrl}${path}${key ? `${path.includes("?") ? "&" : "?"}app_key=${encodeURIComponent(key)}` : ""}`;
+}

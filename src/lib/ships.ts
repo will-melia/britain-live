@@ -9,11 +9,16 @@ type State = { snapshot: ShipsSnapshot | null; lastError: string | null; retryAt
 
 const G = globalThis as unknown as { __shipsState?: State; __shipsInflight?: Promise<void> };
 
+// Open Waters asks every server-side client to name its app, version and a contact URL or email
+// (https://openwaters.io/terms/user-agent/). Set FEED_CONTACT in .env.local before going public.
+const userAgent = () => `britain-live/0.1${process.env.FEED_CONTACT ? ` (${process.env.FEED_CONTACT})` : ""}`;
+
 async function fetchBox(box: readonly number[], state: State): Promise<unknown[]> {
+  const token = process.env.OPEN_WATERS_TOKEN;
   const res = await fetch(`${OPEN_WATERS.baseUrl}/v1/vessels?bbox=${box.join(",")}&max_age=30m`, {
     signal: AbortSignal.timeout(OPEN_WATERS.timeoutMs),
     cache: "no-store",
-    headers: { "User-Agent": "britain-live" },
+    headers: { "User-Agent": userAgent(), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
   });
   if (!res.ok) {
     const retryAfterMs = Number(res.headers.get("retry-after") ?? 0) * 1000 || 0;
@@ -27,7 +32,8 @@ async function fetchBox(box: readonly number[], state: State): Promise<unknown[]
 
 async function refresh(state: State) {
   try {
-    const rows = (await Promise.all(OPEN_WATERS.boxes.map((box) => fetchBox(box, state)))).flat();
+    const boxes = process.env.OPEN_WATERS_TOKEN ? OPEN_WATERS.boxes : OPEN_WATERS.boxesAnonymous;
+    const rows = (await Promise.all(boxes.map((box) => fetchBox(box, state)))).flat();
     const now = Date.now();
     const maxAge = OPEN_WATERS.maxPositionAgeMs;
     const ships = mergeShips(state.snapshot?.ships ?? [], toShips(rows, now, maxAge), now, maxAge);

@@ -1,5 +1,5 @@
 import "server-only";
-import { TFL } from "./feeds";
+import { TFL, tflUrl } from "./feeds";
 import { toTrains, type Train } from "./trainsParse";
 
 export type TrainsSnapshot = { fetchedAt: string; trains: Train[] };
@@ -17,7 +17,7 @@ type State = {
 const G = globalThis as unknown as { __trainsState?: State; __trainsInflight?: Promise<void> };
 
 async function fetchMode(mode: string): Promise<unknown[]> {
-  const res = await fetch(`${TFL.baseUrl}/Mode/${mode}/Arrivals?count=-1`, {
+  const res = await fetch(tflUrl(`/Mode/${mode}/Arrivals?count=-1`), {
     signal: AbortSignal.timeout(TFL.timeoutMs),
     cache: "no-store",
   });

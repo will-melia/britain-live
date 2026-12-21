@@ -1,7 +1,7 @@
 import "server-only";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { TFL, TFL_BUS } from "./feeds";
+import { TFL_BUS, tflUrl } from "./feeds";
 import { clipToTile, inBusArea, parseLineIds, parseRouteSequence, type BusLine } from "./busRoutesParse";
 
 // The server's saved copy of London's bus routes. One background job fills it slowly from TfL (one line every
@@ -48,8 +48,7 @@ class TooMany extends Error {
 }
 
 async function getJson(route: string): Promise<unknown> {
-  const key = process.env.TFL_APP_KEY;
-  const res = await fetch(`${TFL.baseUrl}${route}${key ? `?app_key=${encodeURIComponent(key)}` : ""}`, {
+  const res = await fetch(tflUrl(route), {
     signal: AbortSignal.timeout(TFL_BUS.timeoutMs),
     cache: "no-store",
     headers: { "User-Agent": "britain-live" },
