@@ -4,9 +4,11 @@
 // the road was built with (kept aside here), so applying again never compounds and a road with no data around it
 // behaves exactly as it did before. Two layers, in this order:
 //  1. Measured speed and flow (National Highways sites, a typical week): motorway, trunk and primary roads near a site
-//     move toward what was measured at this hour of the week.
+//     move toward what was measured at this hour of the week. Where a flow was measured it sets the road's density
+//     outright (and marks the road `timed`), since it already says how busy this hour is.
 //  2. Live disruptions and corridor status (TfL): roads inside the affected stretch slow down, or are shut.
 
+import { DEMAND_FLOOR } from "./trafficDemand.ts";
 import { mercX, mercY, type Network, type Road } from "./trafficNetwork.ts";
 import { slotAt, type Corridor, type Incident, type SiteProfile } from "./trafficRealParse.ts";
 
@@ -23,9 +25,11 @@ const SITE_REACH_M = 1000;
 // How far toward the measured value a road moves, at the site and at the edge of its reach.
 const PULL_NEAR = 0.85;
 const PULL_FAR = 0.5;
-// Measured values never push a road past these multiples of what it was built with.
+// Measured speeds never push a road past these multiples of what it was built with.
 const SPEED_CLAMP: [number, number] = [0.2, 1.3];
-const DENSITY_CLAMP: [number, number] = [0.3, 2.5];
+// A measured density replaces the built (busiest hour) one, kept within these multiples of it: the floor is the
+// same "a few are always about" share as the time-of-day profile has.
+const DENSITY_CLAMP: [number, number] = [DEMAND_FLOOR, 2.5];
 
 // By TfL severity (none, minimal, moderate, serious, severe): the share of normal speed and of normal traffic left.
 const SPEED_LEFT = [1, 0.85, 0.55, 0.35, 0.2];
@@ -36,6 +40,12 @@ const POINT_REACH_M = [0, 40, 70, 110, 160];
 const CORRIDOR_REACH_M = 500;
 // A closed road: cars already on it crawl off, and no more are placed on it.
 const CLOSED_SPEED_LEFT = 0.08;
+
+// The disruptions are what is happening now, so they shape the roads only while the clock shown is within this of
+// the real time (not in a Day / Night preview hours away). Measured speeds are a typical week, so they follow the
+// clock shown whatever it says.
+export const LIVE_WINDOW_MS = 30 * 60_000;
+const isLive = (shown: Date, realNow: Date) => Math.abs(shown.getTime() - realNow.getTime()) <= LIVE_WINDOW_MS;
 
 type Base = { speed: number; density: number };
 type Effect = { speed: number; density: number };
@@ -88,6 +98,7 @@ export class RealTrafficOverlay {
   private base = new WeakMap<Road, Base>();
   private appliedSlot = -1;
   private appliedAt = 0;
+  private appliedLive = true;
 
   setIncidents(incidents: Incident[], corridors: Corridor[]) {
     this.incidents = incidents.map((i) => ({
@@ -107,9 +118,10 @@ export class RealTrafficOverlay {
     return this.incidents.length > 0 || this.sites.length > 0;
   }
 
-  // The measured values change with the hour of the week, so re-apply when the hour turns (and now and then).
-  due(now: Date): boolean {
-    return slotAt(now) !== this.appliedSlot || now.getTime() - this.appliedAt > 5 * 60_000;
+  // The measured values change with the hour of the week, so re-apply when the hour of the clock shown turns, when
+  // it moves to or from a preview, and now and then.
+  due(now: Date, realNow = now): boolean {
+    return slotAt(now) !== this.appliedSlot || isLive(now, realNow) !== this.appliedLive || Math.abs(now.getTime() - this.appliedAt) > 5 * 60_000;
   }
 
   private baseOf(road: Road): Base {
@@ -118,14 +130,17 @@ export class RealTrafficOverlay {
     return b;
   }
 
-  apply(net: Network, now = new Date()): ApplyStats {
+  // now is the time the map shows; realNow the actual time (they differ in a Day / Night preview).
+  apply(net: Network, now = new Date(), realNow = now): ApplyStats {
     const stats: ApplyStats = { sites: 0, siteRoads: 0, incidentRoads: 0, closedRoads: 0 };
     this.appliedSlot = slotAt(now);
     this.appliedAt = now.getTime();
+    this.appliedLive = isLive(now, realNow);
     for (const r of net.roads) {
       const b = this.baseOf(r);
       r.speed = b.speed;
       r.density = b.density;
+      r.timed = false;
     }
     if (!net.roads.length || !this.hasData()) return stats;
 
@@ -146,7 +161,7 @@ export class RealTrafficOverlay {
     const inside = (x: number, y: number) => x >= x0 - margin && x <= x1 + margin && y >= y0 - margin && y <= y1 + margin;
 
     this.applyMeasured(net, inside, stats);
-    this.applyIncidents(net, inside, stats);
+    if (this.appliedLive) this.applyIncidents(net, inside, stats);
     return stats;
   }
 
@@ -190,7 +205,8 @@ export class RealTrafficOverlay {
       const flow = site.flow[slot];
       if (flow != null && v > 1) {
         const perKm = flow / (v * 3.6); // vehicles per kilometre in this direction: flow over speed
-        road.density = Math.min(b.density * DENSITY_CLAMP[1], Math.max(b.density * DENSITY_CLAMP[0], b.density + (perKm - b.density) * pull));
+        road.density = Math.min(b.density * DENSITY_CLAMP[1], Math.max(b.density * DENSITY_CLAMP[0], perKm));
+        road.timed = true;
       }
       stats.siteRoads++;
     }

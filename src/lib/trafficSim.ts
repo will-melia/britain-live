@@ -485,7 +485,8 @@ export class Traffic {
   }
 
   // Drops cars that have drifted far from the view and tops the rest up towards the density the roads near
-  // the view call for, scaled by `demand` (0..1, see trafficDemand.ts). After the first fill, new cars only appear
+  // the view call for, scaled by `demand` (0..1, see trafficDemand.ts) except on roads whose density is already
+  // measured traffic for that hour (Road.timed). After the first fill, new cars only appear
   // where canSpawn allows (off screen), and when demand falls the surplus cars are only removed off screen too.
   maintain(region: Region, canSpawn?: SpawnCheck, demand = 1) {
     const far = region.radiusM * 1.6;
@@ -499,12 +500,13 @@ export class Traffic {
       const dx = Math.max(x0 - region.x, 0, region.x - x1);
       const dy = Math.max(y0 - region.y, 0, region.y - y1);
       if (Math.hypot(dx, dy) / r.perM > region.radiusM) continue;
-      const w = r.density * (r.length / 1000) * (r.oneway === 0 ? 2 : 1);
+      // Time of day once per road: a measured flow has it already, everything else gets the national profile.
+      const w = r.density * (r.length / 1000) * (r.oneway === 0 ? 2 : 1) * (r.timed ? 1 : demand);
       roads.push(r);
       total += w;
       weights.push(total);
     }
-    const target = Math.min(MAX_CARS, Math.round(total * demand));
+    const target = Math.min(MAX_CARS, Math.round(total));
     // A jump to somewhere new: fill it all. Measured against the last target too, so a sudden rise in demand
     // (the clock jumped to rush hour) brings its cars in off screen instead of refilling the view.
     if (this.cars.length < Math.min(target, this.lastTarget) * 0.5) this.filled = false;

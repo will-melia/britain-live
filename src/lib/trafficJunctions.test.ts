@@ -200,6 +200,7 @@ test("a car stops at the line for a red light, waits there, and goes when it tur
 
 test("a car goes straight through on green without slowing", () => {
   const { t, west, junction, arm, nodeS } = setup();
+  west.speed = 19; // a road quicker than the car is going (this spot is in the City, limit 20 mph), so only the lights could slow it
   const start = whenLight(junction, t.control, arm.phase, GREEN, 14);
   const car = hatch(t, 1);
   keepOnly(t, car);
@@ -267,6 +268,7 @@ test("a car on the minor road waits at the give way line while a main road car i
   t.setNetwork(net, region);
   const main = net.roads.find((r) => r.cls === "tertiary")!;
   const side = net.roads.find((r) => r.cls === "minor")!;
+  main.speed = 13; // the passing car's own speed (this spot is in the City, limit 20 mph), so only the junction could slow it
   const iM = refsAt(net, mercX(-0.095), mercY(LAT)).find((r) => r.road === main)!.i;
   const at = main.cum[iM];
   const waiter = hatch(t, 1);

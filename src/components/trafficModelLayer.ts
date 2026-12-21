@@ -329,6 +329,9 @@ export function createTrafficLayer(): TrafficLayer {
   const lamps: LampLevels = { head: 0, tail: 0 };
   let night = 0;
   let clockOffsetMs = 0;
+  // Time of day (measured traffic and the demand profile) follows the clock shown; live incidents only near real time.
+  const shownMs = () => Date.now() + clockOffsetMs;
+  const applyReal = () => real.apply(traffic.net, new Date(shownMs()), new Date());
   let removed = false;
   let junctionDisplay: ReturnType<typeof createJunctionDisplay> | null = null;
 
@@ -648,7 +651,7 @@ export function createTrafficLayer(): TrafficLayer {
       netKey = key;
       const net = joinTiles(have.map((k) => cellRoads.get(k)!.roads));
       traffic.setNetwork(net);
-      real.apply(net);
+      applyReal();
       collectStops(net);
       roadUsers?.setNetwork(net, joinTramLines(have.map((k) => cellRoads.get(k)!.trams)));
       ({ spans, spanOf } = bridgeSpans(net));
@@ -661,8 +664,8 @@ export function createTrafficLayer(): TrafficLayer {
     }
     if (now - lastMaintain > MAINTAIN_MS) {
       lastMaintain = now;
-      if (real.due(new Date())) real.apply(traffic.net);
-      traffic.maintain(region, offScreen, trafficDemand(Date.now() + clockOffsetMs));
+      if (real.due(new Date(shownMs()), new Date())) applyReal();
+      traffic.maintain(region, offScreen, trafficDemand(shownMs()));
       roadUsers?.maintain(now, region, map.getZoom(), offScreen);
     }
     if (more) lastCheck = -Infinity; // carry on next frame
@@ -981,7 +984,7 @@ export function createTrafficLayer(): TrafficLayer {
     setRealTraffic(data) {
       if (data.incidents || data.corridors) real.setIncidents(data.incidents ?? [], data.corridors ?? []);
       if (data.sites) real.setSites(data.sites);
-      real.apply(traffic.net);
+      applyReal();
       lastMaintain = -Infinity; // top the roads up to their new density soon
       if (map) map.triggerRepaint();
     },
