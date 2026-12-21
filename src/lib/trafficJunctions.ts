@@ -26,6 +26,7 @@
 // does not depend on the frame rate.
 
 import { nodeKey, refsAt, type Network, type Road } from "./trafficNetwork.ts";
+import { BOX_MIN_R } from "./trafficBoxes.ts";
 import type { Car } from "./trafficSim.ts";
 
 export const RANK: Record<string, number> = { motorway: 6, trunk: 5, primary: 4, secondary: 3, tertiary: 2, minor: 1, service: 0 };
@@ -38,7 +39,6 @@ const SIGNAL_PATIENCE_S = 100; // a car that has stood this long at a red light 
 const COMFORT_DECEL = 3; // m/s²: amber is only run when it cannot be stopped for at this rate
 const ARM_LOOK_M = 6; // an arm's bearing is taken this far along the road (or to its end)
 const SAME_LEG_COS = Math.cos((25 * Math.PI) / 180); // arms within 25 degrees of each other are one leg
-const BOX_MIN_R = 3; // the same as trafficSim's box: the stop line is this far from the junction point at least
 
 export type Light = 0 | 1 | 2; // green, amber, red
 export const GREEN: Light = 0;
@@ -186,7 +186,7 @@ export class JunctionControl {
   private byKey = new Map<number, Junction | null>(); // junction key -> junction
   private arms = new Map<number, { junction: Junction; arm: Arm } | null>();
   private list: Junction[] | null = null;
-  private cur = new Map<number, Approach[]>(); // junction key -> main road cars coming up to it, this step
+  private cur = new Map<number, Approach[]>(); // junction box -> main road cars coming up to it, this step
   private prev = new Map<number, Approach[]>(); // and last step
   private none: Approach[] = [];
 
@@ -251,6 +251,12 @@ export class JunctionControl {
     return j.timing ? signalLight(j.timing, arm.phase, this.time) : GREEN;
   }
 
+  // Is the arm a vehicle arrives along (see duty) showing red or amber?
+  stops(road: Road, dir: 1 | -1, i: number): boolean {
+    const hit = this.armOf(road, i, dir);
+    return !!hit && this.lightOf(hit.junction, hit.arm) !== GREEN;
+  }
+
   // Moves the clock on and starts a new round of "who is coming up to which junction".
   step(dt: number) {
     this.time += dt;
@@ -260,19 +266,20 @@ export class JunctionControl {
     this.cur.clear();
   }
 
-  // Main road cars that came up to the junction in the last step.
+  // Main road cars that came up to the junction box in the last step.
   priorityCars(key: number): Approach[] {
     return this.prev.get(key) ?? this.none;
   }
 
-  // What the junction ahead asks of this car: it is heading for vertex i of its road, direction dir, and its
-  // front is `line` metres short of the stop line (negative: over it). hard is the hardest it can brake; atEnd
-  // and r describe the junction box, for the list of main road cars.
-  duty(car: Car, i: number, atEnd: boolean, r: number, line: number, dt: number, hard: number): number {
+  // What the junction ahead asks of this car: it is heading for vertex i of this road (its own, or one it will
+  // take), direction dir, and its front is `line` metres short of the stop line (negative: over it). hard is the
+  // hardest it can brake; atEnd and r describe the junction, for the list of main road cars. box names the junction
+  // box it is part of, which that list is kept by.
+  duty(car: Car, road: Road, dir: 1 | -1, i: number, atEnd: boolean, r: number, line: number, dt: number, hard: number, box: number): number {
     const v = car.v;
     // Close enough to matter: a signal is seen from its braking distance, give way traffic from a few seconds out.
     if (line > (v * v) / 5 + v * 4 + 8) return DUTY_NONE;
-    const hit = this.armOf(car.road, i, car.dir);
+    const hit = this.armOf(road, i, dir);
     if (!hit) return DUTY_NONE;
     const { junction: jn, arm } = hit;
     let s = car.sign;
@@ -304,10 +311,10 @@ export class JunctionControl {
 
     if (!arm.yields) {
       // A main road car: noted, so cars waiting to join do not pull out in front of it.
-      const list = this.cur.get(jn.key);
+      const list = this.cur.get(box);
       const entry = { car, i, atEnd, r };
       if (list) list.push(entry);
-      else this.cur.set(jn.key, [entry]);
+      else this.cur.set(box, [entry]);
       return DUTY_NONE;
     }
     if (arm.yields === "stop" && !s.go && s.t < STOP_HOLD_S && line > -1) {

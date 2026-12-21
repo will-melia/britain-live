@@ -68,6 +68,10 @@ export class Parts {
   add(g: THREE.BufferGeometry, hex: string, x: number, y: number, z: number, lamp = LAMP_NONE) {
     g.translate(x, y, z);
     g.setAttribute("lamp", new THREE.BufferAttribute(new Float32Array(g.attributes.position.count).fill(lamp), 1));
+    // The middle of each lamp, so the lighting shader can draw it bigger at night.
+    const at = new Float32Array(g.attributes.position.count * 3);
+    if (lamp !== LAMP_NONE) for (let i = 0; i < at.length; i += 3) at.set([x, y, z], i);
+    g.setAttribute("lampAt", new THREE.BufferAttribute(at, 3));
     const c = new THREE.Color(hex);
     const n = g.attributes.position.count;
     const colours = new Float32Array(n * 3);

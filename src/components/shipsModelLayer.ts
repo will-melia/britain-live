@@ -31,6 +31,9 @@ type Placed = {
   ship: Ship;
   headingRad: number;
   seaM: number;
+  at: maplibregl.MercatorCoordinate;
+  cosLat: number;
+  perM: number; // Mercator units in a metre there
   // Where it was last drawn, in CSS pixels from the canvas top-left; null when behind the camera.
   screen: { x: number; y: number; radius: number } | null;
 };
@@ -106,6 +109,9 @@ export function createShipsModelLayer(): ShipsModelLayer {
   // The sea is 0. Lochs and lakes sit higher, and a boat there floats on their surface.
   const surface = (s: Ship) => Math.max(0, map.queryTerrainElevation([s.lon, s.lat]) ?? 0);
 
+  // Where a ship is in Mercator. It does not depend on the view, so it is worked out when the ship is, not every frame.
+  const mercatorAt = (s: Ship, seaM: number) => maplibregl.MercatorCoordinate.fromLngLat([s.lon, s.lat], seaM);
+
   function rebuild() {
     for (const g of groups) for (const mesh of g.meshes) {
       scene.remove(mesh);
@@ -121,12 +127,12 @@ export function createShipsModelLayer(): ShipsModelLayer {
         scene.add(mesh);
         return mesh;
       });
-      const placed = own.map((ship) => ({
-        ship,
-        headingRad: ((ship.course ?? 0) * Math.PI) / 180,
-        seaM: surface(ship),
-        screen: null,
-      }));
+      const placed = own.map((ship) => {
+        const seaM = surface(ship);
+        const at = mercatorAt(ship, seaM);
+        const cosLat = Math.cos((ship.lat * Math.PI) / 180);
+        return { ship, headingRad: ((ship.course ?? 0) * Math.PI) / 180, seaM, at, cosLat, perM: at.meterInMercatorCoordinateUnits(), screen: null };
+      });
       groups.push({ placed, meshes, lengthM: MODELS[model].lengthM });
     }
     map.triggerRepaint();
@@ -139,6 +145,7 @@ export function createShipsModelLayer(): ShipsModelLayer {
       const e = surface(p.ship);
       if (e !== p.seaM) {
         p.seaM = e;
+        p.at = mercatorAt(p.ship, e);
         changed = true;
       }
     }
@@ -152,6 +159,8 @@ export function createShipsModelLayer(): ShipsModelLayer {
   const mainMatrix = new THREE.Matrix4();
   const offset = new THREE.Matrix4();
   const clip = new THREE.Vector4();
+  const frustum = new THREE.Frustum();
+  const sphere = new THREE.Sphere();
 
   return {
     id: SHIPS_MODEL_LAYER,
@@ -192,16 +201,25 @@ export function createShipsModelLayer(): ShipsModelLayer {
       const origin = maplibregl.MercatorCoordinate.fromLngLat(map.getCenter());
       camera.projectionMatrix.copy(mainMatrix).multiply(offset.makeTranslation(origin.x, origin.y, 0));
       camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+      frustum.setFromProjectionMatrix(camera.projectionMatrix);
 
       const canvas = map.getCanvas();
       const mPerPx0 = M_PER_PX_Z0 / 2 ** map.getZoom();
+      // Only ships in view are placed and drawn: there are well over a thousand round Britain.
+      let drawn = 0;
       for (const g of groups) {
-        g.placed.forEach((p, i) => {
-          const { lon, lat, lengthM } = p.ship;
-          const mPerPx = mPerPx0 * Math.cos((lat * Math.PI) / 180);
-          const length = Math.max(lengthM ?? g.lengthM, MIN_LENGTH_PX * mPerPx);
-          const merc = maplibregl.MercatorCoordinate.fromLngLat([lon, lat], p.seaM);
-          const s = length * merc.meterInMercatorCoordinateUnits();
+        let n = 0;
+        for (const p of g.placed) {
+          const mPerPx = mPerPx0 * p.cosLat;
+          const length = Math.max(p.ship.lengthM ?? g.lengthM, MIN_LENGTH_PX * mPerPx);
+          const merc = p.at;
+          const s = length * p.perM;
+          sphere.center.set(merc.x - origin.x, merc.y - origin.y, merc.z);
+          sphere.radius = s;
+          if (!frustum.intersectsSphere(sphere)) {
+            p.screen = null;
+            continue;
+          }
           // Model axes in Mercator space (x east, y south, z up): beam, up, bow.
           const sin = Math.sin(p.headingRad);
           const cos = Math.cos(p.headingRad);
@@ -209,7 +227,8 @@ export function createShipsModelLayer(): ShipsModelLayer {
           colY.set(0, 0, s);
           colZ.set(sin * s, -cos * s, 0);
           basis.makeBasis(colX, colY, colZ).setPosition(merc.x - origin.x, merc.y - origin.y, merc.z);
-          for (const mesh of g.meshes) mesh.setMatrixAt(i, basis);
+          for (const mesh of g.meshes) mesh.setMatrixAt(n, basis);
+          n++;
 
           clip.set(merc.x, merc.y, merc.z, 1).applyMatrix4(mainMatrix);
           p.screen =
@@ -220,10 +239,16 @@ export function createShipsModelLayer(): ShipsModelLayer {
                   radius: Math.max(PICK_RADIUS_PX, length / mPerPx / 2),
                 }
               : null;
-        });
-        for (const mesh of g.meshes) mesh.instanceMatrix.needsUpdate = true;
+        }
+        for (const mesh of g.meshes) {
+          mesh.count = n;
+          mesh.visible = n > 0;
+          if (n) mesh.instanceMatrix.needsUpdate = true;
+        }
+        drawn += n;
       }
 
+      if (!drawn) return;
       renderer.resetState();
       renderer.render(scene, camera);
     },

@@ -141,7 +141,7 @@ type TerrainTile = {
   releaseRTTStack(painter: unknown, stack: number): void;
 };
 type Internals = {
-  painter: { renderToTexture?: { _coordsAscending: Record<string, Record<string, unknown[]>> } };
+  painter: { renderToTexture?: { _coordsAscending?: Record<string, Record<string, unknown[]>> } }; // unset before the first frame
   style: {
     _layers: Record<string, unknown>;
     tileManagers: Record<string, { getTile(coord: unknown): { getBucket(layer: unknown): unknown } | undefined }>;
@@ -154,17 +154,20 @@ type Internals = {
  * image changed. So drop the cached texture of each ground tile that has sea in it. Only the first
  * group of layers (up to the sea) is dropped: the split layer keeps roads and the rest cached.
  */
-function redrawSea(map: MapLibreMap) {
-  const { painter, style, terrain } = map as unknown as Internals;
-  const under = painter.renderToTexture?._coordsAscending.openmaptiles;
-  const sea = style._layers["ocean-swell"];
-  for (const tile of terrain?.tileManager.getRenderableTiles() ?? []) {
-    const coords = under?.[tile.tileID.key];
-    if (coords?.some((c) => style.tileManagers.openmaptiles.getTile(c)?.getBucket(sea))) {
-      tile.releaseRTTStack(painter, 0);
-    }
-  }
+function redrawSea(map: MapLibreMap, tiles: TerrainTile[]) {
+  const { painter } = map as unknown as Internals;
+  for (const tile of tiles) tile.releaseRTTStack(painter, 0);
   map.triggerRepaint();
+}
+
+/** The ground tiles in view that have sea in them. */
+function seaTiles(map: MapLibreMap): TerrainTile[] {
+  const { painter, style, terrain } = map as unknown as Internals;
+  const under = painter.renderToTexture?._coordsAscending?.openmaptiles;
+  const sea = style._layers["ocean-swell"];
+  return (terrain?.tileManager.getRenderableTiles() ?? []).filter((tile) =>
+    under?.[tile.tileID.key]?.some((c) => style.tileManagers.openmaptiles.getTile(c)?.getBucket(sea)),
+  );
 }
 
 /** Adds the sea layers just above the style's water fill. Returns a function that stops the motion. */
@@ -222,24 +225,33 @@ export function addOcean(map: MapLibreMap): () => void {
     map.addLayer({ ...water, id, type: "fill", filter: IS_OCEAN, paint: { "fill-pattern": id, "fill-antialias": false } }, above);
   }
 
-  // Draws nothing. A custom layer is not draped on the terrain, so it ends the first cached group.
+  // Draws nothing. A custom layer is not draped on the terrain, so it ends the first cached group. The terrain is
+  // then drawn once more over the whole screen every frame, so the split is there only while there is sea to move.
   map.addLayer({ id: "ocean-split", type: "custom", render: () => {} }, above);
+  let split = true;
+  const setSplit = (on: boolean) => {
+    if (on === split) return;
+    split = on;
+    map.setLayoutProperty("ocean-split", "visibility", on ? "visible" : "none");
+  };
 
   // Motion costs a map redraw per frame, so it runs only while sea is on screen.
-  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return () => {};
-  let seaInView = false;
-  const look = () => {
-    seaInView = map.queryRenderedFeatures({ layers: ["ocean-swell"] }).length > 0;
-  };
-  map.on("idle", look);
-  map.on("moveend", look);
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    setSplit(false);
+    return () => {};
+  }
   const timer = setInterval(() => {
-    if (!seaInView || document.hidden || map.isMoving()) return;
+    if (document.hidden || map.isMoving()) return;
+    const tiles = seaTiles(map);
+    // The split has to have been drawn once before its picture alone can be dropped: motion starts next tick.
+    const starting = !split;
+    setSplit(tiles.length > 0);
+    if (starting || !tiles.length) return;
     for (const [id, image] of images) {
       image.draw(performance.now());
       map.updateImage(id, image);
     }
-    redrawSea(map);
+    redrawSea(map, tiles);
   }, FRAME_MS);
   return () => clearInterval(timer);
 }

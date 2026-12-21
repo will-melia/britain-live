@@ -99,6 +99,8 @@ export function createPlanesModelLayer(): PlanesModelLayer {
   const colZ = new THREE.Vector3();
   const mainMatrix = new THREE.Matrix4();
   const clip = new THREE.Vector4();
+  const frustum = new THREE.Frustum();
+  const sphere = new THREE.Sphere();
 
   const layer: PlanesModelLayer = {
     id: PLANES_MODEL_LAYER,
@@ -129,7 +131,9 @@ export function createPlanesModelLayer(): PlanesModelLayer {
       mainMatrix.fromArray(args.defaultProjectionData.mainMatrix as unknown as number[]);
       camera.projectionMatrix.copy(mainMatrix);
       camera.projectionMatrixInverse.copy(mainMatrix).invert();
+      frustum.setFromProjectionMatrix(mainMatrix);
 
+      let drawn = 0;
       const canvas = map.getCanvas();
       const mPerPx0 = M_PER_PX_Z0 / 2 ** map.getZoom();
       for (const p of placed) {
@@ -143,6 +147,15 @@ export function createPlanesModelLayer(): PlanesModelLayer {
         const heightM = p.altM === null ? floorM : Math.max(drawnHeightM(p.altM, p.elevationM), floorM);
         const merc = maplibregl.MercatorCoordinate.fromLngLat([p.lon, p.lat], heightM);
         const s = metresPerUnit * merc.meterInMercatorCoordinateUnits();
+        // Out of view (most are, close in): nothing to place or draw.
+        sphere.center.set(merc.x, merc.y, merc.z);
+        sphere.radius = s * MODEL_LENGTH_UNITS;
+        p.object.visible = frustum.intersectsSphere(sphere);
+        if (!p.object.visible) {
+          p.screen = null;
+          continue;
+        }
+        drawn++;
         // Model axes in Mercator space (x east, y south, z up): wing, up, nose.
         const sin = Math.sin(p.headingRad);
         const cos = Math.cos(p.headingRad);
@@ -164,6 +177,7 @@ export function createPlanesModelLayer(): PlanesModelLayer {
             : null;
       }
 
+      if (!drawn) return;
       renderer.resetState();
       renderer.render(scene, camera);
     },

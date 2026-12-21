@@ -93,6 +93,7 @@ export type Road = {
   density: number; // cars per kilometre per direction, at the busiest hour of the week
   timed?: boolean; // density is measured traffic for the hour shown (trafficRealApply.ts): not scaled by time of day
   oneway: 0 | 1 | -1;
+  ring?: boolean; // a roundabout in one piece
   bridge: boolean; // carried on a bridge: the terrain under it is the valley or river, not the deck
   box: [number, number, number, number]; // Mercator x0, y0, x1, y1
 };
@@ -452,6 +453,21 @@ function limitOf(f: RoadFeature, xs: Float64Array, ys: Float64Array, built?: Bui
   });
 }
 
+// The tiles leave many roundabouts two-way (theirs is implied by a tag they do not carry), and vehicles going both
+// ways round a ring lock solid. A road in one piece that closes on itself in something near a circle is one, and goes
+// clockwise, as in Britain: 1 if that is the way its points run, -1 if against them, 0 if it is no roundabout.
+const RING_MAX_M = 500;
+const RING_ROUNDNESS = 0.7; // 4π × area / length²: 1 for a circle, 0.79 for a square
+function roundabout(xs: Float64Array, ys: Float64Array, length: number, perM: number): 1 | -1 | 0 {
+  const n = xs.length - 1;
+  if (n < 6 || length > RING_MAX_M || nodeKey(xs[0], ys[0]) !== nodeKey(xs[n], ys[n])) return 0;
+  let twice = 0;
+  for (let i = 0; i < n; i++) twice += (xs[i] - xs[0]) * (ys[i + 1] - ys[0]) - (xs[i + 1] - xs[0]) * (ys[i] - ys[0]);
+  const area = twice / 2 / (perM * perM);
+  if ((4 * Math.PI * Math.abs(area)) / length ** 2 < RING_ROUNDNESS) return 0;
+  return area > 0 ? 1 : -1; // y runs south, so a positive area is clockwise on the map
+}
+
 let nextRoadN = 1;
 
 // A road's id: its cell, its two ends and its length. The same road gets the same id when its cell is built
@@ -525,6 +541,7 @@ export function buildTileRoads(tile: TileId, features: RoadFeature[], area?: Are
       if (ys[i] > y1) y1 = ys[i];
     }
     const rule = limitOf(f, xs, ys, area?.builtUp);
+    const ring = roundabout(xs, ys, length, perM);
     roads.push({
       id: roadId(key, xs, ys, length, ids),
       n: nextRoadN++,
@@ -541,7 +558,8 @@ export function buildTileRoads(tile: TileId, features: RoadFeature[], area?: Are
       dual: rule.dual,
       builtUp: rule.builtUp,
       density: s.density,
-      oneway: f.oneway === 1 ? 1 : f.oneway === -1 ? -1 : 0,
+      oneway: f.oneway === 1 ? 1 : f.oneway === -1 ? -1 : ring,
+      ring: ring !== 0,
       bridge: f.brunnel === "bridge",
       box: [x0, y0, x1, y1],
     });

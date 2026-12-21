@@ -18,6 +18,7 @@ import TrafficLayer from "./TrafficLayer";
 import TrainsLayer from "./TrainsLayer";
 import WeatherLayer from "./WeatherLayer";
 import WeatherMapsLayer from "./WeatherMapsLayer";
+import { keepGroundCache } from "./terrainCache";
 import {
   MAP_MAX_PITCH,
   MAP_STYLE_URL,
@@ -172,6 +173,8 @@ export default function UkMap() {
   const [dark, setDark] = useState(0);
   const onDarkness = useCallback((d: number) => setDark(d), []);
   const [clockOffset, setClockOffset] = useState(0);
+  // Phones only: whether the layer toggles and data cards are open over the map (see .map-panels in globals.css).
+  const [panels, setPanels] = useState(false);
 
   useEffect(() => {
     if (!container.current) return;
@@ -187,9 +190,14 @@ export default function UkMap() {
       // Never remove the attribution control (licence requirement).
       attributionControl: {
         compact: false,
-        customAttribution: TERRAIN_ATTRIBUTION,
+        // On a phone the weather card is closed by default, so its credit goes here, next to the weather.
+        customAttribution: window.matchMedia("(max-width: 639.98px)").matches
+          ? [TERRAIN_ATTRIBUTION, "Weather data by Open-Meteo.com, CC BY 4.0, changes noted."]
+          : TERRAIN_ATTRIBUTION,
       },
     });
+
+    keepGroundCache(map); // moving icons must not repaint the whole ground (see terrainCache.ts)
 
     // Gradual tilt: flat when zoomed out, angled when zoomed in.
     // Skipped during programmatic flights: setPitch() would cancel them. Those pass the target pitch themselves.
@@ -336,68 +344,81 @@ export default function UkMap() {
         <>
           <MapSearch map={map} />
           <MapControls map={map} />
-          <PlanesLayer map={map} visible={planes} />
-          <WeatherLayer map={map} visible={weather} />
-          <RiversLayer map={map} visible={rivers} />
-          <NightLayer map={map} dark={dark} />
           <TimeOfDay map={map} mode={timeMode} onModeChange={setTimeMode} onDarkness={onDarkness} onClockOffset={setClockOffset} />
         </>
       )}
-      <div className="absolute left-4 top-[4.25rem] z-10 flex max-h-[calc(100%-16rem)] flex-col gap-1 overflow-y-auto rounded-2xl bg-neutral-900/70 px-3 py-2 text-sm text-neutral-200 shadow-xl shadow-black/30 ring-1 ring-white/10 backdrop-blur-xl">
-        <label className="flex cursor-pointer items-center gap-2">
-          <input type="checkbox" checked={roads} onChange={(e) => setRoads(e.target.checked)} />
-          Roads
-        </label>
-        <label className="flex cursor-pointer items-center gap-2">
-          <input type="checkbox" checked={railways} onChange={(e) => setRailways(e.target.checked)} />
-          Railways &amp; Underground
-        </label>
-        <label className="flex cursor-pointer items-center gap-2">
-          <input type="checkbox" checked={planes} onChange={(e) => setPlanes(e.target.checked)} />
-          Planes &amp; helicopters
-        </label>
-        <label className="flex cursor-pointer items-center gap-2">
-          <input type="checkbox" checked={weather} onChange={(e) => setWeather(e.target.checked)} />
-          Weather
-        </label>
-        <label className="flex cursor-pointer items-center gap-2">
-          <input type="checkbox" checked={rivers} onChange={(e) => setRivers(e.target.checked)} />
-          Rivers &amp; floods
-        </label>
-        <label className="flex cursor-pointer items-center gap-2">
-          <input type="checkbox" checked={ships} onChange={(e) => setShips(e.target.checked)} />
-          Ships
-        </label>
-        <label className="flex cursor-pointer items-center gap-2" title="Simulated traffic: an illustration, not vehicle positions. Shaped by live London road disruptions (TfL) and typical measured speeds on motorways and main roads (National Highways) where available. Zoom in close to street level.">
-          <input type="checkbox" checked={cars} onChange={(e) => setCars(e.target.checked)} />
-          Cars
-          <span className="text-[10px] uppercase tracking-wide opacity-60">Simulated traffic</span>
-        </label>
-        <label className="flex cursor-pointer items-center gap-2">
-          <input type="checkbox" checked={trains} onChange={(e) => setTrains(e.target.checked)} />
-          London trains
-        </label>
-        <label className="flex cursor-pointer items-center gap-2">
-          <input type="checkbox" checked={nationalTrains} onChange={(e) => setNationalTrains(e.target.checked)} />
-          National Rail trains
-        </label>
-        <label className="flex cursor-pointer items-center gap-2">
-          <input type="checkbox" checked={radar} onChange={(e) => setRadar(e.target.checked)} />
-          Rain radar
-        </label>
-        <label className="flex cursor-pointer items-center gap-2">
-          <input type="checkbox" checked={fog} onChange={(e) => setFog(e.target.checked)} />
-          Fog
-        </label>
-        <label className="flex cursor-pointer items-center gap-2">
-          <input type="checkbox" checked={cloud} onChange={(e) => setCloud(e.target.checked)} />
-          Cloud
-        </label>
-        {map && <WeatherMapsLayer map={map} enabled={{ radar, fog, cloud }} />}
-        {map && <ShipsLayer map={map} visible={ships} />}
-        {map && <TrafficLayer map={map} visible={cars} night={dark} roads={roads} clockOffsetMs={clockOffset} />}
-        {map && <TrainsLayer map={map} visible={trains} />}
-        {map && <NationalTrainsLayer map={map} visible={nationalTrains} />}
+      <button
+        type="button"
+        aria-expanded={panels}
+        aria-controls="map-panels"
+        onClick={() => setPanels(!panels)}
+        className="absolute left-4 top-[4.25rem] z-10 rounded-2xl bg-neutral-900/80 px-3 py-2 text-left text-sm text-neutral-100 shadow-xl shadow-black/30 ring-1 ring-white/10 backdrop-blur-xl sm:hidden"
+      >
+        {panels ? "Close" : "Layers & data sources"}
+        {cars && !panels && <span className="block text-[10px] uppercase tracking-wide text-neutral-400">Traffic is simulated</span>}
+      </button>
+      <div id="map-panels" className={panels ? "map-panels map-panels-open" : "map-panels"}>
+        {map && <PlanesLayer map={map} visible={planes} />}
+        {map && <WeatherLayer map={map} visible={weather} />}
+        {map && <RiversLayer map={map} visible={rivers} />}
+        {/* Draws nothing itself; kept here so its map layers are added after the three above. */}
+        {map && <NightLayer map={map} dark={dark} />}
+        <div className="layer-toggles absolute left-4 top-[4.25rem] z-10 flex max-h-[calc(100%-16rem)] flex-col gap-1 overflow-y-auto rounded-2xl bg-neutral-900/70 px-3 py-2 text-sm text-neutral-200 shadow-xl shadow-black/30 ring-1 ring-white/10 backdrop-blur-xl">
+          <label className="flex cursor-pointer items-center gap-2">
+            <input type="checkbox" checked={roads} onChange={(e) => setRoads(e.target.checked)} />
+            Roads
+          </label>
+          <label className="flex cursor-pointer items-center gap-2">
+            <input type="checkbox" checked={railways} onChange={(e) => setRailways(e.target.checked)} />
+            Railways &amp; Underground
+          </label>
+          <label className="flex cursor-pointer items-center gap-2">
+            <input type="checkbox" checked={planes} onChange={(e) => setPlanes(e.target.checked)} />
+            Planes &amp; helicopters
+          </label>
+          <label className="flex cursor-pointer items-center gap-2">
+            <input type="checkbox" checked={weather} onChange={(e) => setWeather(e.target.checked)} />
+            Weather
+          </label>
+          <label className="flex cursor-pointer items-center gap-2">
+            <input type="checkbox" checked={rivers} onChange={(e) => setRivers(e.target.checked)} />
+            Rivers &amp; floods
+          </label>
+          <label className="flex cursor-pointer items-center gap-2">
+            <input type="checkbox" checked={ships} onChange={(e) => setShips(e.target.checked)} />
+            Ships
+          </label>
+          <label className="flex cursor-pointer items-center gap-2" title="Simulated traffic: an illustration, not vehicle positions. Shaped by live London road disruptions (TfL) and typical measured speeds on motorways and main roads (National Highways) where available. Zoom in close to street level.">
+            <input type="checkbox" checked={cars} onChange={(e) => setCars(e.target.checked)} />
+            Cars
+            <span className="text-[10px] uppercase tracking-wide opacity-60">Simulated traffic</span>
+          </label>
+          <label className="flex cursor-pointer items-center gap-2">
+            <input type="checkbox" checked={trains} onChange={(e) => setTrains(e.target.checked)} />
+            London trains
+          </label>
+          <label className="flex cursor-pointer items-center gap-2">
+            <input type="checkbox" checked={nationalTrains} onChange={(e) => setNationalTrains(e.target.checked)} />
+            National Rail trains
+          </label>
+          <label className="flex cursor-pointer items-center gap-2">
+            <input type="checkbox" checked={radar} onChange={(e) => setRadar(e.target.checked)} />
+            Rain radar
+          </label>
+          <label className="flex cursor-pointer items-center gap-2">
+            <input type="checkbox" checked={fog} onChange={(e) => setFog(e.target.checked)} />
+            Fog
+          </label>
+          <label className="flex cursor-pointer items-center gap-2">
+            <input type="checkbox" checked={cloud} onChange={(e) => setCloud(e.target.checked)} />
+            Cloud
+          </label>
+          {map && <WeatherMapsLayer map={map} enabled={{ radar, fog, cloud }} />}
+          {map && <ShipsLayer map={map} visible={ships} />}
+          {map && <TrafficLayer map={map} visible={cars} night={dark} roads={roads} clockOffsetMs={clockOffset} />}
+          {map && <TrainsLayer map={map} visible={trains} />}
+          {map && <NationalTrainsLayer map={map} visible={nationalTrains} />}
+        </div>
       </div>
     </div>
   );
