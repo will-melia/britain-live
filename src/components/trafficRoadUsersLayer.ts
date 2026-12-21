@@ -95,7 +95,7 @@ export class RoadUsers {
 
   step(dt: number, cars: readonly Car[], zoom: number) {
     if (zoom >= PED_MIN_ZOOM) this.pedestrians.step(dt, cars);
-    this.trams.step(dt);
+    this.trams.step(dt, cars);
   }
 
   // Sets the instance matrices from the simulations' state.

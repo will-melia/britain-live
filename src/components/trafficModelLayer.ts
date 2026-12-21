@@ -759,6 +759,7 @@ export function createTrafficLayer(): TrafficLayer {
       }
       roadUsers = new RoadUsers(scene, material);
       traffic.crossings = roadUsers.crossings;
+      traffic.trams = roadUsers.trams; // cars and trams give way to each other on shared streets
       // The headlight beams: one mesh, one instance per vehicle, drawn only while the lights are on.
       beamMaterial = new THREE.MeshBasicMaterial({
         vertexColors: true,

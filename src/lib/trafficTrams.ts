@@ -6,11 +6,12 @@
 // from there (straightest, and the way of the left-hand running that the neighbouring track shows), and at
 // a terminus wait a while and go back. Trams that follow each other keep a gap. Each tram is three sections
 // that follow the line one behind another, so it bends round corners as a real one does.
-// Trams do not see cars (the cars do not see them either): where a tram line shares a street they pass through
-// one another's space, as one road user group on a tram-only track would not.
+// Where a tram line shares a street: cars stop short of a tram and of the track it is about to cover (gapFor, which
+// trafficSim.ts asks), and a tram stops behind a car that is on its track ahead. So that the two can never wait on
+// each other for ever, a tram that has been held by cars for TRAM_PATIENCE_S goes on regardless.
 
 import { clipToRect, lonOf, latOf, mercX, mercY, tileKey, tileRect, unitsPerMetre, type RoadFeature, type TileId } from "./trafficNetwork.ts";
-import type { Region, Rng, SpawnCheck } from "./trafficSim.ts";
+import { pathPose, pointAt as pointOnRoad, VEHICLES, type Car, type Pose, type Region, type Rng, type SpawnCheck } from "./trafficSim.ts";
 
 // The tram and light rail systems, as a box of longitude and latitude (west, south, east, north) round each. A
 // feature of subclass "tram" is a tram line wherever it is. "light_rail" is also used for what is not a tram
@@ -255,6 +256,10 @@ const TERMINUS_WAIT_S: [number, number] = [8, 16];
 const LOOK_M = 3;
 const SPAWN_APART_M = 90; // not nearer than this to another tram on the same line
 const REATTACH_M = 2; // a tram follows its track onto a re-cut line this close
+const TRAM_PATIENCE_S = 15; // held by cars this long, a tram goes through them
+const YIELD_AHEAD_S = 4; // cars keep off the track a moving tram covers in this long
+const TRACK_STEP_M = 1.5; // how finely the track and a car's path are compared
+const CLEAR_M = 0.3; // room left between a car's side and a tram's
 
 export type TramNext = { line: TramLine; i: number; dir: 1 | -1 };
 type TramPrev = { line: TramLine; s: number; dir: 1 | -1; entry: number };
@@ -272,12 +277,17 @@ export type Tram = {
   colour: number;
   hs: number[]; // ground height under each section it is drawn at, kept by the layer (NaN: not known yet)
   gs: number[]; // and at the layer's last lookup
+  held?: number; // seconds it has stood for cars on its track
+  zone?: number[]; // x, y pairs along the track it covers now and in the next few seconds, for the cars
+  body?: number; // how many numbers at the start of zone are under the tram itself
 };
 
 export type TramPose = { x: number; y: number; fx: number; fy: number };
 
 const P: [number, number] = [0, 0];
 const Q: [number, number] = [0, 0];
+const AT: Pose = { x: 0, y: 0, fx: 0, fy: 0, scale: 0 };
+const P_CAR: Pose = { x: 0, y: 0, fx: 0, fy: 0, scale: 0 };
 
 // The point d metres ahead of the tram's middle along its way (behind if d < 0): on to the next line past the end
 // of this one, and back along the line it came from before the start.
@@ -516,13 +526,96 @@ export class Trams {
     return found[found.length - 1].next;
   }
 
-  step(dt: number) {
+  // How far the car's front may go before it would be in a tram's way, as a gap to a standing obstacle; Infinity if
+  // nothing is in the way. A car already on the track a tram is coming along drives clear; one with the tram itself
+  // in front of it stops, whatever it is standing on.
+  gapFor(car: Car): number {
+    if (!this.trams.length) return Infinity;
+    const perM = car.road.perM;
+    const half = car.len / 2;
+    const reach = half + (car.v * car.v) / 4 + 12;
+    let near: Tram[] | null = null;
+    pathPose(car, 0, AT);
+    for (const t of this.trams) {
+      const z = t.zone;
+      if (!z?.length) continue;
+      const far = (reach + TRAM_LENGTH_M + TRAM_SPEED * YIELD_AHEAD_S) * perM;
+      if (Math.abs(z[0] - AT.x) > far || Math.abs(z[1] - AT.y) > far) continue;
+      (near ??= []).push(t);
+    }
+    if (!near) return Infinity;
+    const clear = ((TRAM_WIDTH_M + VEHICLES[car.kind].width) / 2 + CLEAR_M) * perM;
+    // Is this point on the tram itself (body), or on the track about to be covered?
+    const touches = (t: Tram, x: number, y: number, body: boolean) => {
+      const z = t.zone!;
+      for (let i = body ? 0 : t.body!, end = body ? t.body! : z.length; i < end; i += 2) if (Math.hypot(z[i] - x, z[i + 1] - y) < clear) return true;
+      return false;
+    };
+    pathPose(car, 0, AT);
+    const midX = AT.x;
+    const midY = AT.y;
+    pathPose(car, half, AT);
+    let gap = Infinity;
+    for (const t of near) {
+      const inside = touches(t, midX, midY, true); // already into it: get out
+      const onTrack = touches(t, midX, midY, false) || touches(t, AT.x, AT.y, false);
+      for (let d = TRACK_STEP_M; d <= reach && d - half < gap; d += TRACK_STEP_M) {
+        pathPose(car, d, P_CAR);
+        if ((!inside && touches(t, P_CAR.x, P_CAR.y, true)) || (!onTrack && d > half && touches(t, P_CAR.x, P_CAR.y, false))) gap = Math.max(0.2, d - half);
+      }
+    }
+    return gap;
+  }
+
+  private setZone(t: Tram) {
+    const zone = (t.zone ??= []);
+    zone.length = 0;
+    const front = TRAM_LENGTH_M / 2;
+    const ahead = front + (t.dwell > 0 || t.v < 0.5 ? 0 : t.v * YIELD_AHEAD_S);
+    for (let d = -front; d <= ahead; d += TRACK_STEP_M) {
+      along(t, d, P);
+      zone.push(P[0], P[1]);
+      if (d <= front) t.body = zone.length;
+    }
+  }
+
+  // How far ahead of its front a car is on the tram's track, or Infinity. A car on the track anywhere the tram would
+  // reach while braking counts.
+  private carAhead(t: Tram, cars: readonly Car[]): number {
+    const perM = t.line.perM;
+    const front = TRAM_LENGTH_M / 2;
+    const reach = front + (t.v * t.v) / (2 * TRAM_DECEL) + TRAM_MIN_GAP + 4;
+    along(t, 0, P);
+    const x = P[0];
+    const y = P[1];
+    const far = (reach + 20) * perM;
+    let near: { x: number; y: number; fx: number; fy: number; hl: number; hw: number }[] | null = null;
+    for (const car of cars) {
+      pointOnRoad(car.road, car.s, P);
+      if (Math.abs(P[0] - x) > far || Math.abs(P[1] - y) > far) continue;
+      pathPose(car, 0, AT);
+      (near ??= []).push({ x: AT.x, y: AT.y, fx: AT.fx, fy: AT.fy, hl: (car.len / 2) * perM, hw: ((VEHICLES[car.kind].width + TRAM_WIDTH_M) / 2) * perM });
+    }
+    if (!near) return Infinity;
+    for (let d = front + 0.5; d <= reach; d += TRACK_STEP_M) {
+      along(t, d, P);
+      for (const c of near) {
+        const dx = P[0] - c.x;
+        const dy = P[1] - c.y;
+        if (Math.abs(dx * c.fx + dy * c.fy) <= c.hl && Math.abs(dy * c.fx - dx * c.fy) <= c.hw) return d - front;
+      }
+    }
+    return Infinity;
+  }
+
+  step(dt: number, cars: readonly Car[] = []) {
     if (dt <= 0) return;
     for (const t of this.trams) {
       if (t.next === undefined) t.next = this.choose(t);
       if (t.dwell > 0) {
         t.dwell -= dt;
         t.v = 0;
+        this.setZone(t);
         continue;
       }
       const remaining = t.dir === 1 ? t.line.length - t.s : t.s; // to the end, from its middle
@@ -559,6 +652,15 @@ export class Trams {
         // A terminus: pull up at the end of the line.
         gap = Math.min(gap, remaining - TRAM_LENGTH_M / 2 + TRAM_MIN_GAP - 1);
       }
+      // Behind a car on the track, unless it has waited so long that it goes through.
+      if ((t.held ?? 0) < TRAM_PATIENCE_S) {
+        const car = this.carAhead(t, cars);
+        if (car + TRAM_MIN_GAP - 2 < gap) {
+          gap = car + TRAM_MIN_GAP - 2; // it stops 2 m short, not the longer gap it keeps to another tram
+          leadV = 0;
+          if (t.v < 0.5) t.held = (t.held ?? 0) + dt;
+        }
+      } else if (t.v > 5) t.held = 0;
       const sStar = TRAM_MIN_GAP + Math.max(0, t.v * TRAM_HEADWAY + (t.v * (t.v - leadV)) / (2 * Math.sqrt(TRAM_ACCEL * TRAM_DECEL)));
       const free = 1 - (t.v / Math.max(v0, 0.1)) ** 4;
       const acc = gap === Infinity ? TRAM_ACCEL * free : TRAM_ACCEL * (free - (sStar / Math.max(gap, 0.1)) ** 2);
@@ -573,6 +675,7 @@ export class Trams {
         t.v = 0;
         t.dwell = TERMINUS_WAIT_S[0] + this.rng() * (TERMINUS_WAIT_S[1] - TERMINUS_WAIT_S[0]);
       }
+      this.setZone(t);
     }
   }
 
