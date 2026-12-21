@@ -126,3 +126,30 @@ export const OPEN_WATERS = {
   maxPositionAgeMs: 30 * 60_000,
   timeoutMs: 40_000,
 } as const;
+
+// Real traffic that shapes the simulated cars (rules: context/data-feeds.md). Server-side only, one shared cache.
+// TfL road disruptions and corridor status: London, live, OGL v2.0 with TfL amendments, 2 calls a minute at most.
+// National Highways WebTRIS: strategic roads, OGL v3.0 (stated on data.gov.uk), no key. Updates have been paused since
+// June 2026, so this is a typical week of measured speed and flow, not live. Max 30 sites per call.
+export const TRAFFIC_REAL = {
+  tflDisruptionTtlMs: 60_000,
+  tflRetryAfterFailMs: 2 * 60_000,
+  tflTimeoutMs: 20_000,
+  webtris: {
+    baseUrl: "https://webtris.nationalhighways.co.uk/api/v1.0",
+    // Sites are a spread sample (one per grid cell and direction), not the whole network: about 15 report calls.
+    cellLat: 0.3,
+    cellLon: 0.5,
+    maxSites: 450,
+    sitesPerCall: 30,
+    windowDays: 7,
+    // Keep a week of data for this long. The feed is paused, so it rarely has anything newer.
+    ttlMs: 7 * 24 * 3_600_000,
+    retryAfterFailMs: 30 * 60_000,
+    gapBetweenCallsMs: 1_500,
+    timeoutMs: 60_000,
+  },
+  attributionTfl:
+    "Powered by TfL Open Data. Contains OS data © Crown copyright and database rights 2016 and Geomni UK Map data © and database rights [2019].",
+  attributionNh: "Contains National Highways data © Crown copyright, licensed under the Open Government Licence v3.0.",
+} as const;
