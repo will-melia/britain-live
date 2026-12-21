@@ -3,7 +3,7 @@
 import { useEffect } from "react";
 
 // Port 3000 is the merged-main server; branch previews use other ports.
-// Marks it with a maroon header and icon so it is easy to tell apart.
+// Marks it with a black header and icon so it is easy to tell apart.
 export default function MainServerMarker() {
   useEffect(() => {
     if (window.location.port !== "3000") return;

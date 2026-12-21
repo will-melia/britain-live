@@ -1,49 +1,86 @@
 # Britain Live
 
-A live digital twin of Britain on one map (planes, weather, power grid, rivers) with an AI layer that spots anomalies and explains them with citations to the data.
+**A live 3D map of Britain.** Real planes and ships, drawn as 3D models where they are now. Click one to see its flight or voyage. Trains, weather, rivers and simulated street traffic share the same map.
 
-> Status: early build. The UK map, planes, weather, weather maps, and rivers and flood warnings (England, beta, not safety-critical) work. Grid, ticker and AI brief are not built yet.
+Next.js · TypeScript · MapLibre GL · three.js
 
-## Design rule
+## A live flight
 
-**Upstream call count does not grow with visitor count.** Collectors poll each feed on a licence-safe schedule, and every visitor reads the same cache.
+[![An easyJet A319 descending into Birmingham Airport with its detail card open](docs/video/flight.gif)](docs/video/flight.mp4)
 
-## Data feeds and licences
+A real flight on approach, followed by the camera. [Watch in full quality](docs/video/flight.mp4).
 
-Licences checked 2026-12-15. This is not legal advice; recheck before charging money, running ads, or scaling. Full text and attribution per feed: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The public version is the `/licences` page of the site. The site must stay free of adverts, payments and paid features while it uses free, non-commercial feeds (Open-Meteo free API, Open Waters personal tier, AISHub).
+| | |
+|---|---|
+| ![A British Airways A320 over rooftops with its card open](docs/screenshots/plane-buildings.jpg) | ![A Lufthansa A320neo over a town with its card open](docs/screenshots/plane-town.jpg) |
 
-| Layer | Source | Licence | Poll |
-|---|---|---|---|
-| Planes | adsb.lol | ODbL 1.0 | cache 6 min on the anonymous key |
-| Weather | Open-Meteo | CC BY 4.0 (free API is non-commercial) | 15 min |
-| Grid carbon | Carbon Intensity API / NESO | CC BY 4.0 | 30 min |
-| Grid generation, demand | Elexon BMRS | BMRS licence | 30 min |
-| Rivers, floods (England) | Environment Agency | OGL v3.0 | 15 min |
-| London trains (trains on the map, estimated between stations, 3D close in except the Underground; console log) | TfL Unified API | OGL v2.0 with TfL amendments | 60 s cache while the page is open; line routes once a day |
-| Simulated traffic shaped by real data (slowed or shut roads, measured speeds and flows) | TfL road disruptions; National Highways WebTRIS | OGL v2.0 with TfL amendments; OGL v3.0 | TfL 60 s cache; WebTRIS once a week (paused feed, data to June 2026) |
-| London bus routes the simulated buses follow (positions are simulated, not live) | TfL Unified API | OGL v2.0 with TfL amendments | About 545 calls spread over an hour, saved, once a month |
-| Rain radar, fog, cloud | Met Office open data (radar composite, UKV 2 km model) | CC BY-SA 4.0 | radar 5 min check, model hourly |
-| National Rail trains (moving along the track, estimated between stations: arrows far out, 3D trains close in; Great Britain) | Network Rail Train Movements and CORPUS; station positions from NaPTAN (bundled, rebuild with `node scripts/build-stations.mjs`) | OGL v3.0; CORPUS has its own data sharing agreement. UK use only | Live stream, one connection per server |
-| Train and tram track geometry (bundled, rebuild with `node scripts/build-rail.mjs`) | OpenStreetMap | ODbL 1.0 | build-time only |
-| Ships | Open Waters AIS (AISHub, BarentsWatch, volunteer receivers) | Per source; free for non-commercial use with a free personal token | 60 s cache, 1 call a minute |
-| Map | OpenFreeMap, OpenStreetMap | ODbL 1.0 | browser loads tiles |
+## Ships
 
-## Local setup
+| | |
+|---|---|
+| ![The cruise ship Ventura in Southampton with its card open](docs/screenshots/ship-southampton.jpg) | ![A P&O ferry at Dover with its card open](docs/screenshots/ship-dover.jpg) |
 
-```
+## Street traffic
+
+[![Simulated traffic moving around Parliament Square](docs/video/traffic.gif)](docs/video/traffic.mp4)
+
+Buses, cars, lorries and people around Parliament Square, stopping at signals and giving way. This traffic is **simulated**, shaped by real road disruptions and typical speeds. [Watch in full quality](docs/video/traffic.mp4).
+
+## Zoomed out
+
+| | |
+|---|---|
+| ![Planes and ships over southern England](docs/screenshots/wide-south.jpg) | ![Shipping in the Dover Strait](docs/screenshots/wide-channel.jpg) |
+| ![London's trains in their line colours](docs/screenshots/wide-london.jpg) | ![Scotland's terrain](docs/screenshots/wide-scotland.jpg) |
+
+## Cities and weather
+
+| | |
+|---|---|
+| ![Tower Bridge and the Thames in 3D](docs/screenshots/tower-bridge.jpg) | ![Rain radar and cloud over Britain and Ireland](docs/screenshots/weather.jpg) |
+
+Captured from the running app on 21 December 2026 with the control panels hidden. In the close-ups the camera follows the vehicle and the card is moved slightly clear of it. Each picture carries its data credits.
+
+## How it works
+
+A Next.js app with a MapLibre map and three.js models. The server fetches each feed on a fixed schedule and every visitor reads the same cache, so **upstream calls do not grow with visitor numbers**.
+
+## Run it
+
+You need Node.js 22.18 or newer.
+
+```sh
 npm install
-npm run dev
-# open http://localhost:3000
+cp .env.example .env.local   # then add your own keys
+npm run dev                  # http://localhost:3000
 ```
 
-Keys go in `.env.local` (see `.env.example`): `ADSB_API_KEY`, `OPEN_WATERS_TOKEN`, `TFL_APP_KEY`, `FEED_CONTACT`.
+The map, weather, rivers and rain radar need no key. [.env.example](.env.example) explains the keys for planes, ships, London transport and National Rail. You register for your own, and each provider's terms apply to you.
 
-The map style URL is set by `NEXT_PUBLIC_MAP_STYLE_URL` and defaults to OpenFreeMap, so the tile provider can be swapped or self-hosted.
+```sh
+npm test
+npm run build
+```
 
-## Roadmap
+## Data sources
 
-Planes, weather, grid, rivers, event ticker, hourly AI brief with a number validator, history charts, health page. Phase 2: trains, earthquakes. Ships only with a licensed AIS source.
+| Layer | Source | Licence |
+|---|---|---|
+| Planes | [adsb.lol](https://adsb.lol) | ODbL 1.0 |
+| Ships | [Open Waters AIS](https://openwaters.io/ais/), [AISHub](https://www.aishub.net), BarentsWatch | Per source; non-commercial use |
+| Weather | [Open-Meteo](https://open-meteo.com) | CC BY 4.0; free API is non-commercial |
+| Rain radar, fog, cloud | Met Office open data | CC BY-SA 4.0 |
+| Rivers and floods | Environment Agency | OGL v3.0 |
+| London trains, bus routes, road disruptions | Powered by TfL Open Data | OGL v2.0 with TfL amendments |
+| National Rail trains | Network Rail, NaPTAN | OGL v3.0; UK use only |
+| Map and terrain | [OpenFreeMap](https://openfreemap.org), [OpenStreetMap](https://www.openstreetmap.org/copyright), [Mapterhorn](https://mapterhorn.com/attribution) | ODbL 1.0 and open terrain licences |
 
-## Attributions
+Exact credit wording and every other source and 3D model are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Map: OpenFreeMap, OpenMapTiles, data from OpenStreetMap contributors (ODbL).
+## Licence
+
+The source code is [MIT](LICENSE).
+
+The MIT licence **does not cover** the data, the 3D models in `public/models/`, the bundled data files in `src/data/` and `public/ocean-depth.png`, or the screenshots and videos. Those stay under their own licences, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Several feeds are free for non-commercial use only, so check them before you run this with adverts, payments or paid features.
+
+Britain Live is not affiliated with, or endorsed by, any organisation named here.

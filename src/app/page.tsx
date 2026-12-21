@@ -12,7 +12,7 @@ export default function Home() {
       <TrainLog />
       <header className="flex items-baseline justify-between px-4 py-2">
         <h1 className="text-lg font-semibold">Britain Live</h1>
-        <p className="text-xs text-neutral-400">Layers coming: planes, weather, grid, rivers</p>
+        <p className="text-xs text-neutral-400">Planes, ships, trains, weather and rivers</p>
       </header>
       <div className="min-h-0 flex-1">
         <MapLoader />
