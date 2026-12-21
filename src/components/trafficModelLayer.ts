@@ -18,6 +18,7 @@ import { BusStopIndex, type BusStopPoint, type RoadStop } from "@/lib/busStops";
 import { londonLevel } from "@/lib/speedLimits";
 import { buildStopModels, STOP_PLATE_LONDON, STOP_PLATE_OTHER } from "./busStopModels";
 import { bridgeSpans, deckHeight, type Span } from "@/lib/bridges";
+import { trafficDemand } from "@/lib/trafficDemand";
 import { carPose, lampLevels, MAX_CARS, Traffic, VEHICLES, VEHICLE_KINDS, type LampLevels, type Pose, type VehicleKind } from "@/lib/trafficSim";
 import { RealTrafficOverlay, type RealData } from "@/lib/trafficRealApply";
 import { buildVehicleModel, VEHICLE_COLOURS } from "./trafficVehicleModels";
@@ -177,6 +178,8 @@ export type TrafficLayer = maplibregl.CustomLayerInterface & {
   setDecks: (on: boolean) => void;
   // Real incidents and measured speeds that shape the simulated roads (see trafficRealApply.ts). Parts not given are kept.
   setRealTraffic: (data: Partial<RealData>) => void;
+  // How far the map's clock is from the real time (the Day / Night previews), so traffic demand follows the time shown.
+  setClockOffset: (ms: number) => void;
 };
 
 // One soft wedge of light on the ground, nose along +Z from 0 to 1, bright at the vehicle and fading to
@@ -312,6 +315,7 @@ export function createTrafficLayer(): TrafficLayer {
   const lampUniforms = { uHead: { value: 0 }, uTail: { value: 0 } };
   const lamps: LampLevels = { head: 0, tail: 0 };
   let night = 0;
+  let clockOffsetMs = 0;
   let removed = false;
   let junctionDisplay: ReturnType<typeof createJunctionDisplay> | null = null;
 
@@ -637,7 +641,7 @@ export function createTrafficLayer(): TrafficLayer {
     if (now - lastMaintain > MAINTAIN_MS) {
       lastMaintain = now;
       if (real.due(new Date())) real.apply(traffic.net);
-      traffic.maintain(region, offScreen);
+      traffic.maintain(region, offScreen, trafficDemand(Date.now() + clockOffsetMs));
     }
     if (more) lastCheck = -Infinity; // carry on next frame
     return more;
@@ -925,6 +929,12 @@ export function createTrafficLayer(): TrafficLayer {
 
     setNight(value) {
       night = Math.min(1, Math.max(0, value));
+      if (map) map.triggerRepaint();
+    },
+
+    setClockOffset(ms) {
+      clockOffsetMs = ms;
+      lastMaintain = -Infinity; // follow the new time at the next frame
       if (map) map.triggerRepaint();
     },
 
