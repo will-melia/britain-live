@@ -280,6 +280,7 @@ export type Tram = {
   held?: number; // seconds it has stood for cars on its track
   zone?: number[]; // x, y pairs along the track it covers now and in the next few seconds, for the cars
   body?: number; // how many numbers at the start of zone are under the tram itself
+  zoneBox?: [number, number, number, number]; // x0, y0, x1, y1 of zone
 };
 
 export type TramPose = { x: number; y: number; fx: number; fy: number };
@@ -287,7 +288,6 @@ export type TramPose = { x: number; y: number; fx: number; fy: number };
 const P: [number, number] = [0, 0];
 const Q: [number, number] = [0, 0];
 const AT: Pose = { x: 0, y: 0, fx: 0, fy: 0, scale: 0 };
-const P_CAR: Pose = { x: 0, y: 0, fx: 0, fy: 0, scale: 0 };
 
 // The point d metres ahead of the tram's middle along its way (behind if d < 0): on to the next line past the end
 // of this one, and back along the line it came from before the start.
@@ -534,37 +534,47 @@ export class Trams {
     const perM = car.road.perM;
     const half = car.len / 2;
     const reach = half + (car.v * car.v) / 4 + 12;
+    const clear = ((TRAM_WIDTH_M + VEHICLES[car.kind].width) / 2 + CLEAR_M) * perM;
+    // Only trams whose track comes within the car's reach: nearly every car has none, and stops here.
     let near: Tram[] | null = null;
-    pathPose(car, 0, AT);
+    let placed = false;
+    const far = reach * perM + clear;
     for (const t of this.trams) {
-      const z = t.zone;
-      if (!z?.length) continue;
-      const far = (reach + TRAM_LENGTH_M + TRAM_SPEED * YIELD_AHEAD_S) * perM;
-      if (Math.abs(z[0] - AT.x) > far || Math.abs(z[1] - AT.y) > far) continue;
+      const box = t.zoneBox;
+      if (!box) continue;
+      if (!placed) {
+        pointOnRoad(car.road, car.s, P);
+        placed = true;
+      }
+      if (P[0] < box[0] - far || P[0] > box[2] + far || P[1] < box[1] - far || P[1] > box[3] + far) continue;
       (near ??= []).push(t);
     }
     if (!near) return Infinity;
-    const clear = ((TRAM_WIDTH_M + VEHICLES[car.kind].width) / 2 + CLEAR_M) * perM;
     // Is this point on the tram itself (body), or on the track about to be covered?
     const touches = (t: Tram, x: number, y: number, body: boolean) => {
+      const box = t.zoneBox!;
+      if (x < box[0] - clear || x > box[2] + clear || y < box[1] - clear || y > box[3] + clear) return false;
       const z = t.zone!;
-      for (let i = body ? 0 : t.body!, end = body ? t.body! : z.length; i < end; i += 2) if (Math.hypot(z[i] - x, z[i + 1] - y) < clear) return true;
+      for (let i = body ? 0 : t.body!, end = body ? t.body! : z.length; i < end; i += 2) {
+        const dx = z[i] - x;
+        const dy = z[i + 1] - y;
+        if (dx * dx + dy * dy < clear * clear) return true;
+      }
       return false;
     };
     pathPose(car, 0, AT);
     const midX = AT.x;
     const midY = AT.y;
     pathPose(car, half, AT);
-    let gap = Infinity;
-    for (const t of near) {
-      const inside = touches(t, midX, midY, true); // already into it: get out
-      const onTrack = touches(t, midX, midY, false) || touches(t, AT.x, AT.y, false);
-      for (let d = TRACK_STEP_M; d <= reach && d - half < gap; d += TRACK_STEP_M) {
-        pathPose(car, d, P_CAR);
-        if ((!inside && touches(t, P_CAR.x, P_CAR.y, true)) || (!onTrack && d > half && touches(t, P_CAR.x, P_CAR.y, false))) gap = Math.max(0.2, d - half);
-      }
+    const inside = near.map((t) => touches(t, midX, midY, true)); // already into it: get out
+    const onTrack = near.map((t) => touches(t, midX, midY, false) || touches(t, AT.x, AT.y, false));
+    for (let d = TRACK_STEP_M; d <= reach; d += TRACK_STEP_M) {
+      pathPose(car, d, AT);
+      for (let k = 0; k < near.length; k++)
+        if ((!inside[k] && touches(near[k], AT.x, AT.y, true)) || (!onTrack[k] && d > half && touches(near[k], AT.x, AT.y, false)))
+          return Math.max(0.2, d - half);
     }
-    return gap;
+    return Infinity;
   }
 
   private setZone(t: Tram) {
@@ -576,6 +586,15 @@ export class Trams {
       along(t, d, P);
       zone.push(P[0], P[1]);
       if (d <= front) t.body = zone.length;
+    }
+    const box = (t.zoneBox ??= [0, 0, 0, 0]);
+    box[0] = box[2] = zone[0];
+    box[1] = box[3] = zone[1];
+    for (let i = 2; i < zone.length; i += 2) {
+      box[0] = Math.min(box[0], zone[i]);
+      box[1] = Math.min(box[1], zone[i + 1]);
+      box[2] = Math.max(box[2], zone[i]);
+      box[3] = Math.max(box[3], zone[i + 1]);
     }
   }
 
@@ -591,6 +610,8 @@ export class Trams {
     const far = (reach + 20) * perM;
     let near: { x: number; y: number; fx: number; fy: number; hl: number; hw: number }[] | null = null;
     for (const car of cars) {
+      const [x0, y0, x1, y1] = car.road.box;
+      if (x0 > x + far || x1 < x - far || y0 > y + far || y1 < y - far) continue; // its road is nowhere near
       pointOnRoad(car.road, car.s, P);
       if (Math.abs(P[0] - x) > far || Math.abs(P[1] - y) > far) continue;
       pathPose(car, 0, AT);

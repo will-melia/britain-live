@@ -13,7 +13,8 @@ const MAX_SIGNS = 400;
 const MAX_BARS = 3000;
 const REBUILD_MS = 1500;
 const MOVE_REBUILD_M = 120; // the view's centre moves this far: pick the nearby junctions again
-const HEIGHT_EVERY = 45; // frames between ground height lookups for each junction
+const HEIGHT_EVERY = 5; // redraws between ground height lookups for each junction (about a second)
+const REDRAW_MS = 200;
 const LINE_LIFT_M = 0.14; // the white lines sit this far above the ground, to stay clear of the road under them
 const NIGHT_DIM = 0.38; // how dim the unlit white lines get at full night (the scene lights dim the solid models)
 
@@ -180,10 +181,21 @@ export function createJunctionDisplay(scene: THREE.Scene) {
     mesh.setMatrixAt(n, m4);
   }
 
+  // What is drawn stays put from frame to frame, so it is set again only when the view changes, or often enough for
+  // the lights (the shortest is amber, 3 s).
+  let drawnAt = -Infinity;
+  let drawnView = "";
+  let draws = 0;
+
   function update(v: JunctionView) {
     const now = performance.now();
-    if (source !== v.junctions || now - builtAt > REBUILD_MS || Math.hypot(v.centre.x - builtCentre.x, v.centre.y - builtCentre.y) / unitsPerMetre(v.centre.y) > MOVE_REBUILD_M)
-      rebuild(v, now);
+    const rebuilt = source !== v.junctions || now - builtAt > REBUILD_MS || Math.hypot(v.centre.x - builtCentre.x, v.centre.y - builtCentre.y) / unitsPerMetre(v.centre.y) > MOVE_REBUILD_M;
+    const view = `${v.origin.x} ${v.origin.y} ${v.zoom}`;
+    if (!rebuilt && view === drawnView && now - drawnAt < REDRAW_MS) return;
+    if (rebuilt) rebuild(v, now);
+    drawnAt = now;
+    drawnView = view;
+    draws++;
 
     // How much bigger than life: lights and lines would be a pixel or two across at the lowest zoom.
     const k = Math.min(3.2, Math.max(1.25, 1.4 * 2 ** (18 - v.zoom)));
@@ -194,7 +206,7 @@ export function createJunctionDisplay(scene: THREE.Scene) {
     let nBars = 0;
     for (let idx = 0; idx < items.length; idx++) {
       const it = items[idx];
-      if (Number.isNaN(it.h) || (v.frame + idx) % HEIGHT_EVERY === 0) {
+      if (Number.isNaN(it.h) || (draws + idx) % HEIGHT_EVERY === 0) {
         const g = v.groundAt(it.x, it.y);
         if (g != null) it.h = g;
         else if (Number.isNaN(it.h)) continue; // no terrain here yet

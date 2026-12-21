@@ -214,6 +214,7 @@ export type Car = {
   prev?: Prev; // the road it came off, for a smooth heading just after a junction
   h?: number; // ground height it is drawn at, kept by the layer: eased towards groundH
   groundH?: number; // ground height under it at the layer's last lookup
+  lookedAt?: number; // and when that was (ms)
   jx: number; // a jump still to be smoothed away, in metres east and south
   jy: number;
   hx?: number; // the heading it is drawn with, which follows the road heading smoothly
