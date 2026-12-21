@@ -1,33 +1,45 @@
 # Britain Live
 
-**Britain on one live 3D map:** planes, ships, trains, weather, rivers and flood warnings.
+**A live 3D map of Britain.** Real planes and ships, drawn as 3D models where they are now. Click one to see its flight or voyage. Trains, weather, rivers and simulated street traffic share the same map.
 
-![Tower Bridge and the Thames in 3D](docs/screenshots/tower-bridge.jpg)
+Next.js · TypeScript · MapLibre GL · three.js
+
+## A live flight
+
+[![An easyJet A319 descending into Birmingham Airport with its detail card open](docs/video/flight.gif)](docs/video/flight.mp4)
+
+A real flight on approach, followed by the camera. [Watch in full quality](docs/video/flight.mp4).
 
 | | |
 |---|---|
-| ![Southampton docks with a ship's detail card](docs/screenshots/ship-card.jpg) | ![Rain radar and cloud over Britain and Ireland](docs/screenshots/weather.jpg) |
-| **Ships.** Click one for its name, size and destination. | **Weather.** Met Office rain radar and forecast cloud. |
-| ![Planes and ships across the whole of Britain](docs/screenshots/britain.jpg) | ![Westminster at night](docs/screenshots/london-night.jpg) |
-| **The whole country** at once. | **Day and night** follow the real position of the sun. |
+| ![A British Airways A320 over rooftops with its card open](docs/screenshots/plane-buildings.jpg) | ![A Lufthansa A320neo over a town with its card open](docs/screenshots/plane-town.jpg) |
 
-![Central Edinburgh in 3D](docs/screenshots/edinburgh.jpg)
+## Ships
 
-Screenshots taken on 21 December 2026, with the control panels hidden. Each carries the credits for the data shown; see [Licence](#licence).
-
-## What is real and what is not
-
-| On the map | What you are seeing |
+| | |
 |---|---|
-| Planes, ships | Reported positions, refreshed on a timer |
-| Trains | Estimated between stations from arrival predictions and movement reports, not GPS |
-| Rain radar, river levels, flood warnings | Published measurements and warnings |
-| City weather, fog, cloud | Weather model figures, not measurements |
-| Cars, buses, trams on roads, people | **Simulated.** Shaped by real road disruptions and typical speeds, but not real vehicles or people |
+| ![The cruise ship Ventura in Southampton with its card open](docs/screenshots/ship-southampton.jpg) | ![A P&O ferry at Dover with its card open](docs/screenshots/ship-dover.jpg) |
 
-Nothing here is safe for navigation, travel or flood decisions. River and flood data covers England only and is not an official warning service: use [GOV.UK flood warnings](https://check-for-flooding.service.gov.uk).
+## Street traffic
 
-Not built yet: the power grid layer, the event ticker and the AI summaries.
+[![Simulated traffic moving around Parliament Square](docs/video/traffic.gif)](docs/video/traffic.mp4)
+
+Buses, cars, lorries and people around Parliament Square, stopping at signals and giving way. This traffic is **simulated**, shaped by real road disruptions and typical speeds. [Watch in full quality](docs/video/traffic.mp4).
+
+## Zoomed out
+
+| | |
+|---|---|
+| ![Planes and ships over southern England](docs/screenshots/wide-south.jpg) | ![Shipping in the Dover Strait](docs/screenshots/wide-channel.jpg) |
+| ![London's trains in their line colours](docs/screenshots/wide-london.jpg) | ![Scotland's terrain](docs/screenshots/wide-scotland.jpg) |
+
+## Cities and weather
+
+| | |
+|---|---|
+| ![Tower Bridge and the Thames in 3D](docs/screenshots/tower-bridge.jpg) | ![Rain radar and cloud over Britain and Ireland](docs/screenshots/weather.jpg) |
+
+Captured from the running app on 21 December 2026 with the control panels hidden. In the close-ups the camera follows the vehicle and the card is moved slightly clear of it. Each picture carries its data credits.
 
 ## How it works
 
@@ -69,6 +81,6 @@ Exact credit wording and every other source and 3D model are in [THIRD_PARTY_NOT
 
 The source code is [MIT](LICENSE).
 
-The MIT licence **does not cover** the data, the 3D models in `public/models/`, the bundled data files in `src/data/` and `public/ocean-depth.png`, or the screenshots. Those stay under their own licences, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Several feeds are free for non-commercial use only, so check them before you run this with adverts, payments or paid features.
+The MIT licence **does not cover** the data, the 3D models in `public/models/`, the bundled data files in `src/data/` and `public/ocean-depth.png`, or the screenshots and videos. Those stay under their own licences, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Several feeds are free for non-commercial use only, so check them before you run this with adverts, payments or paid features.
 
 Britain Live is not affiliated with, or endorsed by, any organisation named here.

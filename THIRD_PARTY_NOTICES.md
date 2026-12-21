@@ -44,4 +44,4 @@ Licences checked 2026-12-15. One row per source.
 
 The public version of this table is the page `/licences` (`src/app/licences/page.tsx`), linked from the footer. Keep the two in step.
 
-The screenshots in `docs/screenshots/` show these sources and models, and stay under their licences.
+The pictures and videos in `docs/screenshots/` and `docs/video/` show these sources and models, and stay under their licences.
