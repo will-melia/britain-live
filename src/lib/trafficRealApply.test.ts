@@ -165,15 +165,14 @@ test("a measured road takes its time of day from the measured flow alone, not th
   const cars = (demand: number) => {
     let a = 7;
     const t = new Traffic(() => ((a = (a * 1664525 + 1013904223) >>> 0) / 2 ** 32));
-    n.roads.forEach((r) => (r.density *= 3)); // enough cars to count, few enough to fit
     t.setNetwork(n);
-    t.maintain({ x: mercX(0.005), y: mercY(51.502), radiusM: 2000 }, undefined, demand);
-    n.roads.forEach((r) => (r.density /= 3));
+    // A few rounds, as the map does: one round can leave a place or two unfilled.
+    for (let k = 0; k < 10; k++) t.maintain({ x: mercX(0.005), y: mercY(51.502), radiusM: 2000 }, undefined, demand);
     return { all: t.cars.length, measured: t.cars.filter((c) => c.road === m).length };
   };
   const busy = cars(1);
   const quiet = cars(0.1);
-  const weight = (r: (typeof n.roads)[number]) => r.density * 3 * (r.length / 1000) * (r.oneway === 0 ? 2 : 1);
+  const weight = (r: (typeof n.roads)[number]) => r.density * (r.length / 1000) * (r.oneway === 0 ? 2 : 1);
   const unmeasured = n.roads.filter((r) => r !== m).reduce((sum, r) => sum + weight(r), 0);
   assert.ok(Math.abs(busy.all - (weight(m) + unmeasured)) <= 2, `${busy.all} cars at the busy hour`);
   assert.ok(Math.abs(quiet.all - (weight(m) + unmeasured * 0.1)) <= 2, `${quiet.all} cars at a quiet hour`);
