@@ -116,9 +116,16 @@ export default function LicencesPage() {
             <A href="https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/">Open Government Licence v3.0</A>.
           </li>
           <li>
-            <strong className="text-neutral-100">London trains.</strong> Powered by TfL Open Data. Contains OS data © Crown
-            copyright and database rights 2016 and Geomni UK Map data © and database rights 2019. Arrival predictions, not
-            GPS positions.
+            <strong className="text-neutral-100">London trains, bus routes and road disruptions.</strong> Powered by TfL Open Data. Contains OS data © Crown
+            copyright and database rights 2016 and Geomni UK Map data © and database rights 2019. Train positions are
+            estimated from arrival predictions, not GPS. Buses are simulated, not live.
+          </li>
+          <li>
+            <strong className="text-neutral-100">Road traffic.</strong> The cars, buses, trams and people on the roads are
+            simulated, not real vehicles or people. Contains National Highways data © Crown copyright (a typical week of
+            speeds, not live). Contains public sector information (Department for Transport road traffic statistics, table
+            TRA0307). Both licensed under the{" "}
+            <A href="https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/">Open Government Licence v3.0</A>.
           </li>
           <li>
             <strong className="text-neutral-100">National Rail trains.</strong> Contains public sector information licensed

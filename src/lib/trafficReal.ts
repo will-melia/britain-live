@@ -1,7 +1,7 @@
 import "server-only";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { TFL, TRAFFIC_REAL } from "./feeds";
+import { TRAFFIC_REAL, tflUrl } from "./feeds";
 import {
   buildProfiles,
   parseCorridors,
@@ -40,8 +40,8 @@ async function getJson(url: string, timeoutMs: number): Promise<unknown> {
 async function refreshIncidents(state: IncidentState) {
   try {
     const [disruptions, roads] = await Promise.all([
-      getJson(`${TFL.baseUrl}/Road/all/Disruption`, TRAFFIC_REAL.tflTimeoutMs),
-      getJson(`${TFL.baseUrl}/Road`, TRAFFIC_REAL.tflTimeoutMs),
+      getJson(tflUrl("/Road/all/Disruption"), TRAFFIC_REAL.tflTimeoutMs),
+      getJson(tflUrl("/Road"), TRAFFIC_REAL.tflTimeoutMs),
     ]);
     const now = Date.now();
     state.snapshot = {
