@@ -136,3 +136,38 @@ test("a road that repeats its end point is not its own way on: the car at the en
   }
   assert.ok(back, "came back the other way");
 });
+
+test("a full one-way loop does not lock: a car does not stand for good at a junction because its own queue is ahead", () => {
+  // A square of one-way road 30 m a side, with a road coming into one corner to make that a junction.
+  const side: [[number, number], [number, number]][] = [[[0, 0], [30, 0]], [[30, 0], [30, 30]], [[30, 30], [0, 30]], [[0, 30], [0, 0]]];
+  const net = buildNetwork([...side.map((s) => road("tertiary", s, { oneway: 1 })), road("tertiary", [[-60, -30], [0, 0]], { oneway: 1 })]);
+  const t = new Traffic(seeded(4));
+  t.setNetwork(net, { x: mercX(LON), y: mercY(LAT), radiusM: 500 });
+  const loop = side.map(([a]) => net.roads.find((r) => Math.abs(r.xs[0] - mercX(LON + a[0] * M_LON)) < 1e-9 && Math.abs(r.ys[0] - mercY(LAT + a[1] * M_LAT)) < 1e-9)!);
+  const template = t.cars[0];
+  // Eighteen cars in 120 m: nose to tail but for a few metres.
+  t.cars = Array.from({ length: 18 }, (_, k): Car => {
+    const d = (k * 120) / 18;
+    const r = loop[Math.floor(d / 30)];
+    return { ...template, id: 100 + k, road: r, s: d % 30, dir: 1, v: 0, kind: "hatchback", len: 4.3, speedFactor: 1, offset: 0, next: undefined, prev: undefined, boxes: undefined, waiting: undefined, bus: undefined };
+  });
+  // Five minutes: long enough for the two-minute removal to show if the ring locks.
+  for (let i = 0; i < 6000; i++) t.step(0.05);
+  assert.equal(t.gaveUp, 0, `${t.gaveUp} cars removed as stuck`);
+});
+
+test("a car drives off the far end of a one-way motorway without braking to a stop", () => {
+  const net = buildNetwork([road("motorway", [[-200, 0], [200, 0]], { oneway: 1 })]);
+  const t = new Traffic(seeded(4));
+  t.setNetwork(net, { x: mercX(LON), y: mercY(LAT), radiusM: 500 });
+  const car = t.cars[0];
+  t.cars = [car];
+  Object.assign(car, { road: net.roads[0], s: 100, dir: 1, v: 28, kind: "hatchback", len: 4.3, speedFactor: 1, next: undefined, prev: undefined });
+  let slowest = car.v;
+  for (let i = 0; i < 600 && t.cars.length; i++) {
+    t.step(0.05);
+    slowest = Math.min(slowest, car.v);
+  }
+  assert.equal(t.cars.length, 0, "it left");
+  assert.ok(slowest > 20, `it slowed to ${slowest.toFixed(0)} m/s`);
+});

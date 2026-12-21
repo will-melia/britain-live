@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BusStopIndex, type BusStopPoint } from "./busStops.ts";
-import { adjustKind, DWELL_MAX_S, DWELL_MIN_S, newBus, roadWeight } from "./busService.ts";
+import { adjustKind, DWELL_MAX_S, DWELL_MIN_S, endDwell, newBus, planStop, roadWeight, type BusCar } from "./busService.ts";
 import { buildTileRoads, joinTiles, mercX, mercY, unitsPerMetre, type Road, type RoadFeature } from "./trafficNetwork.ts";
 import { Traffic, VEHICLES, type Car } from "./trafficSim.ts";
 
@@ -248,4 +248,17 @@ test("buses prefer roads with stops: when turning, and when spawning", () => {
   let withCount = 0;
   for (let i = 0; i < 400; i++) if (choose(bus)?.road.stops?.length) withCount++;
   assert.ok(withCount > 280, `${withCount} of 400 turns took the road with stops`);
+});
+
+test("two posts a metre or two apart are one stop: served at one, a bus does not turn back to the other", () => {
+  const stop = (id: number, s: number) => ({ id, s, dir: 1 as const, side: 1 as const, x: 0, y: 0, fx: 1, fy: 0 });
+  const road = { stops: [stop(1, 100), stop(2, 101.5)], width: 9, oneway: 0 as const };
+  const car: BusCar = { id: 1, s: 96, dir: 1, v: 0, len: 10, lane: 1, road, bus: newBus() };
+  let served = 0;
+  for (let i = 0; i < 100; i++) {
+    if (!planStop(car, 2.5, 0.05, () => 0, () => true)?.arrived) continue;
+    served++;
+    endDwell(car.bus!);
+  }
+  assert.equal(served, 1);
 });

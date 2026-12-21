@@ -174,6 +174,7 @@ const BOX_MIN_R = 3;
 const BOX_CLEAR_M = 0.5;
 const BOX_PATIENCE_S = 6;
 const BOX_FORCE_S = 20;
+const JAM_PATIENCE_S = 45; // then it moves up into a jammed road out after all
 export const LEAVE_S = 0.5; // a vehicle stuck at the end of a one-way road shrinks away over this long
 const DEAD_END_WEIGHT = 0.01; // how much less likely a turn into a one-way road with no way out is
 
@@ -232,9 +233,11 @@ export type Car = {
   braking: boolean; // the brake is on (with a little hysteresis, see brakeOn)
   brake: number; // brake light level 0..1, eased so it fades and does not pop
   leaving?: number; // seconds left before it is removed (stuck at the end of a one-way road), shrinking away
+  inTheWay?: boolean; // standing nose to nose with a tram (trafficTrams.ts): it turns back, or leaves
   boxes?: BoxPath[]; // junction boxes it holds, until it is clear of each
   waiting?: BoxPath; // the box it is waiting for
   boxWait?: number; // seconds it has waited for it
+  jamWait?: number; // seconds it has held back from a box because the road out was jammed
   sign?: SignState; // what it has decided about the signal or sign at the junction it is heading for
   bus?: BusState; // a bus's stops, route and wait (busService.ts)
   around?: Around; // going round a standing bus (busPass.ts)
@@ -244,6 +247,14 @@ export type Car = {
 export const leaveS = (car: Car) => (car.next?.at !== undefined ? car.road.cum[car.next.at] : car.dir === 1 ? car.road.length : 0);
 export const toLeave = (car: Car) => (leaveS(car) - car.s) * car.dir;
 const widthOf = (car: Car) => VEHICLES[car.kind].width;
+// At the end of a one-way fast road (where the loaded roads stop) a car drives off at speed: braking to a stop
+// there, as at any other dead end, backed a motorway's traffic up into the view.
+const runsOff = (car: Car) => car.next === null && car.road.oneway !== 0 && isFast(car.road);
+const FEED_SPACING = 0.6; // how close, as a share of the average spacing, fed-in cars may be placed
+// Which count a road's cars belong to (see maintain): 0 for streets, 1 for motorways and trunk roads, 2 for any
+// road with a measured flow. On 1 and 2 what drives is soon gone.
+const poolOf = (road: Road) => (road.timed ? 2 : road.cls === "motorway" || road.cls === "trunk" ? 1 : 0);
+const isFast = (road: Road) => poolOf(road) > 0;
 
 export type Rng = () => number;
 export type Region = { x: number; y: number; radiusM: number };
@@ -528,57 +539,72 @@ export class Traffic {
   // the view call for, scaled by `demand` (0..1, see trafficDemand.ts) except on roads whose density is already
   // measured traffic for that hour (Road.timed). After the first fill, new cars only appear
   // where canSpawn allows (off screen), and when demand falls the surplus cars are only removed off screen too.
+  //
+  // Fast roads and measured ones (see poolOf) each keep a count of their own. Their cars are out of the view in
+  // half a minute, while cars in the streets stay: on one shared count the replacements mostly went to the streets,
+  // and a motorway drained.
+  // Their count runs out to where cars are dropped, past the screen: a tilted view looks a long way up a motorway,
+  // and the only place to add cars unseen on their way in is out there.
   maintain(region: Region, canSpawn?: SpawnCheck, demand = 1) {
     const far = region.radiusM * 1.6;
     this.cars = this.cars.filter((c) => this.distanceM(c.road, c.s, region) <= far);
 
-    const roads: Road[] = [];
-    const weights: number[] = [];
-    let total = 0;
+    type Pool = { roads: Road[]; weights: number[]; total: number };
+    const pools: Pool[] = [0, 1, 2].map(() => ({ roads: [], weights: [], total: 0 }));
     for (const r of this.net.roads) {
       const [x0, y0, x1, y1] = r.box;
       const dx = Math.max(x0 - region.x, 0, region.x - x1);
       const dy = Math.max(y0 - region.y, 0, region.y - y1);
-      if (Math.hypot(dx, dy) / r.perM > region.radiusM) continue;
+      const id = poolOf(r);
+      if (Math.hypot(dx, dy) / r.perM > (id ? far : region.radiusM)) continue;
       // Time of day once per road: a measured flow has it already, everything else gets the national profile.
       const w = r.density * (r.length / 1000) * (r.oneway === 0 ? 2 : 1) * (r.timed ? 1 : demand);
-      roads.push(r);
-      total += w;
-      weights.push(total);
+      const pool = pools[id];
+      pool.roads.push(r);
+      pool.total += w;
+      pool.weights.push(pool.total);
     }
+    const total = pools[0].total + pools[1].total + pools[2].total;
+    const share = total > MAX_CARS ? MAX_CARS / total : 1;
     const target = Math.min(MAX_CARS, Math.round(total));
     // A jump to somewhere new: fill it all. Measured against the last target too, so a sudden rise in demand
     // (the clock jumped to rush hour) brings its cars in off screen instead of refilling the view.
     if (this.cars.length < Math.min(target, this.lastTarget) * 0.5) this.filled = false;
     this.lastTarget = target;
-    if (this.filled && canSpawn && this.cars.length > target) this.thin(target, canSpawn);
     const check = this.filled ? canSpawn : undefined;
-    let want = target - this.cars.length;
-    for (let tries = 0; want > 0 && tries < want * 4 + 20; tries++) {
-      const pick = this.rng() * total;
-      let lo = 0;
-      let hi = weights.length - 1;
-      while (lo < hi) {
-        const mid = (lo + hi) >> 1;
-        if (weights[mid] < pick) lo = mid + 1;
-        else hi = mid;
+    for (const [id, { roads, weights, total: sum }] of pools.entries()) {
+      const aim = Math.round(sum * share);
+      let have = 0;
+      for (const c of this.cars) if (poolOf(c.road) === id) have++;
+      if (this.filled && canSpawn && have > aim) this.thin(have - aim, id, canSpawn);
+      let want = Math.min(aim - have, MAX_CARS - this.cars.length);
+      for (let tries = 0; want > 0 && tries < want * 4 + 20; tries++) {
+        const pick = this.rng() * sum;
+        let lo = 0;
+        let hi = weights.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (weights[mid] < pick) lo = mid + 1;
+          else hi = mid;
+        }
+        if (this.spawn(roads[lo], check, id && check ? region : undefined)) want--;
       }
-      if (this.spawn(roads[lo], check)) want--;
     }
     if (target > 0 && this.cars.length >= target * 0.9) this.filled = true;
     this.sort();
   }
 
-  // Demand has fallen: retire random cars that are off screen, down to the target. The ones in view drive on
-  // and go the same way once they have left it.
-  private thin(target: number, offScreen: SpawnCheck) {
+  // Demand has fallen: retire random cars of one pool that are off screen, this many of them. The ones in view
+  // drive on and go the same way once they have left it.
+  private thin(excess: number, pool: number, offScreen: SpawnCheck) {
     const out: Car[] = [];
     for (const c of this.cars) {
+      if (poolOf(c.road) !== pool) continue;
       const p = pointAt(c.road, c.s, [0, 0]);
       if (offScreen(p[0], p[1])) out.push(c);
     }
     const gone = new Set<Car>();
-    for (let n = this.cars.length - target, i = out.length; n > 0 && i > 0; n--) {
+    for (let n = excess, i = out.length; n > 0 && i > 0; n--) {
       const k = Math.floor(this.rng() * i--);
       gone.add(out[k]);
       out[k] = out[i];
@@ -591,7 +617,9 @@ export class Traffic {
     return Math.hypot(p[0] - region.x, p[1] - region.y) / road.perM;
   }
 
-  private spawn(road: Road, canSpawn?: SpawnCheck): Car | null {
+  // toward: only a car heading towards this place will do (a new one on a fast road: one that is going away is
+  // never seen).
+  private spawn(road: Road, canSpawn?: SpawnCheck, toward?: Region): Car | null {
     const dir: 1 | -1 = road.oneway === 0 ? (this.rng() < 0.5 ? 1 : -1) : road.oneway;
     let lane: 1 | -1 = this.rng() < 0.5 ? 1 : -1;
     const s = this.rng() * road.length;
@@ -606,13 +634,19 @@ export class Traffic {
     if (canSpawn) {
       const p = pointAt(road, s, [0, 0]);
       if (!canSpawn(p[0], p[1])) return null;
+      if (toward) {
+        const q = pointAt(road, s + dir * 5, [0, 0]);
+        if ((q[0] - p[0]) * (toward.x - p[0]) + (q[1] - p[1]) * (toward.y - p[1]) < 0) return null;
+      }
     }
     // Not on a stub joined to nothing that is too short to drive up and down: it could never move.
     if (road.length < len + 10 && !this.exits(road, 1).length && !this.exits(road, -1).length) return null;
-    // Not on top of another car in the same lane.
+    // Not on top of another car in the same lane. Ones fed in from out of sight come spaced as the road's density
+    // has them, or the whole shortfall would arrive in one bunch.
     const key = laneKey(road, dir, lane);
+    const apart = toward ? (FEED_SPACING * 1000 * (road.oneway !== 0 && road.width >= 11 ? 2 : 1)) / road.density : 0;
     for (const o of this.cars) {
-      if (o.key === key && Math.abs(o.s - s) < (len + o.len) / 2 + spec.minGap + 4) return null;
+      if (o.key === key && Math.abs(o.s - s) < Math.max(apart, (len + o.len) / 2 + spec.minGap + 4)) return null;
     }
     const speedFactor = spec.speed[0] + this.rng() * (spec.speed[1] - spec.speed[0]);
     const car: Car = {
@@ -1045,13 +1079,21 @@ export class Traffic {
     let go = line < 0 && car.waiting === undefined;
     if (!go) {
       go = true;
-      for (const h of held.get(key) ?? []) if (h.car !== car && conflict(path, h.path)) go = false;
+      for (const h of held.get(key) ?? []) {
+        if (h.car === car) continue;
+        // Into one lane from two roads they zip-merge, unless the one holding the box has stopped in it.
+        const stoppedInWay = h.car.v < 0.5 && h.path.outKey === path.outKey && h.path.inKey !== path.inKey;
+        if (stoppedInWay || conflict(path, h.path)) go = false;
+      }
       if (go && j.atEnd && car.next) {
         // Not into a jam on the road out: it would sit in the box and block it.
         const n = car.next;
         const entry = n.road.cum[n.i] * n.dir;
         const lead = this.rearmostAhead(laneKey(n.road, n.dir, n.lane), entry, car);
-        if (lead && lead.v < 2 && lead.prog - entry - lead.len / 2 < car.len + spec.minGap + 1) {
+        // Only for so long: round a one-way loop the jam ahead can be this car's own queue, and then nothing on the
+        // loop moves until it takes up what room there is.
+        if (lead && lead.v < 2 && (car.jamWait ?? 0) < JAM_PATIENCE_S && lead.prog - entry - lead.len / 2 < car.len + spec.minGap + 1) {
+          car.jamWait = (car.jamWait ?? 0) + dt;
           car.waiting = undefined;
           return line + spec.minGap - 0.3;
         }
@@ -1170,6 +1212,7 @@ export class Traffic {
       let gap = Infinity;
       let leadV = 0;
       let lead: Car | null = null; // the rear car on the road it is about to take
+      let leadGap = Infinity; // and how far off that one is
       let j = i - 1;
       // A bus it is already to the side of is not in its way.
       if (car.around && cars[j] === car.around.bus && beside(car, car.around.bus, widthOf)) j--;
@@ -1178,21 +1221,23 @@ export class Traffic {
         gap = ahead.prog - car.prog - (ahead.len + car.len) / 2;
         leadV = ahead.v;
       }
+      const aheadGap = gap;
       // Turning off part way: it joins the other road even with traffic ahead of it on this one.
       if (car.next && (!ahead || car.next.at !== undefined)) {
         const n = car.next;
         const entry = n.road.cum[n.i] * n.dir;
         lead = this.rearmostAhead(laneKey(n.road, n.dir, n.lane), entry, car);
         if (lead) {
-          const g = remaining + (lead.prog - entry) - (lead.len + car.len) / 2;
-          if (g < gap) {
-            gap = g;
+          leadGap = remaining + (lead.prog - entry) - (lead.len + car.len) / 2;
+          if (leadGap < gap) {
+            gap = leadGap;
             leadV = lead.v;
           }
         } else {
           const far = this.beyond(car, n, remaining);
           if (far) {
             lead = far.car;
+            leadGap = far.gap;
             if (far.gap < gap) {
               gap = far.gap;
               leadV = lead.v;
@@ -1206,7 +1251,7 @@ export class Traffic {
           leadV = j.v;
         }
         if (j && car.v < 0.5) car.wait += dt;
-      } else if (!ahead) {
+      } else if (!ahead && !runsOff(car)) {
         // Dead end: pull up at the end, as if behind a parked car there.
         gap = remaining - car.len / 2 + spec.minGap - DEAD_END_STOP_M;
       }
@@ -1297,7 +1342,11 @@ export class Traffic {
       const v0Speed = car.v;
       car.v = Math.max(0, car.v + Math.max(-spec.hardBrake, Math.min(spec.accel, acc)) * dt);
       // Never into the car in front, whatever the braking limit says: in its lane, or just round the junction.
+      // The first line holds the nearest obstacle of any kind (a zip merge, a line) to that car's speed; the other
+      // two hold each car by its own gap, as one turning off part way has both and the nearer may be either.
       if (ahead || lead) car.v = Math.min(car.v, Math.max(0, gap - 0.5) / dt + (ahead ?? lead!).v);
+      if (ahead) car.v = Math.min(car.v, Math.max(0, aheadGap - 0.5) / dt + ahead.v);
+      if (lead) car.v = Math.min(car.v, Math.max(0, leadGap - 0.5) / dt + lead.v);
       // The brake lights follow the acceleration that was really applied (after all the limits above).
       car.braking = brakeOn(car.braking, (car.v - v0Speed) / dt, car.v);
       car.brake = easeBrake(car.brake, car.braking, dt);
@@ -1319,14 +1368,21 @@ export class Traffic {
       for (let hops = 0; hops < 4 && toLeave(car) < 0; hops++) {
         if (!this.pass(car)) break;
         car.wait = 0;
+        car.jamWait = 0;
       }
       // A dead end: turn round once stopped (two-way), or leave (one-way).
       if (car.leaving !== undefined) {
         car.leaving -= dt;
         if (car.leaving <= 0) (dead ??= new Set()).add(car);
+      } else if (car.inTheWay) {
+        car.inTheWay = false;
+        if (car.road.oneway === 0 && this.clearAt(car.road, (car.dir * -1) as 1 | -1, car.lane, car.s, car)) this.turnRound(car);
+        else car.leaving = LEAVE_S;
       } else if (car.next === null) {
         const remaining = toLeave(car);
-        if (remaining <= car.len / 2 + DEAD_END_STOP_M + 0.5 && car.v < 0.5) {
+        if (runsOff(car)) {
+          if (remaining <= car.len / 2) car.leaving = LEAVE_S;
+        } else if (remaining <= car.len / 2 + DEAD_END_STOP_M + 0.5 && car.v < 0.5) {
           car.wait += dt;
           if (car.road.oneway !== 0) car.leaving = LEAVE_S; // shrinks away, so it does not just vanish
           else if (this.clearAt(car.road, (car.dir * -1) as 1 | -1, car.lane, car.s, car)) this.turnRound(car);

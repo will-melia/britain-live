@@ -17,6 +17,7 @@ const PULL_START_M = 40; // and eases to the kerb this far from it
 const GIVE_UP_S = 60;
 const STOP_PAST_M = 1; // the front stops this far beyond the post
 const HERE_M = 1.6; // within this of where it should stop, and stopped, it has arrived
+const SAME_STOP_M = 5; // posts this close along a road are one stop: served at one, a bus does not go on to the other
 const KERB_CLEAR_M = 0.25;
 const JUNCTION_CLEAR_M = 16; // a stop this close to a junction on its road is not used: the bus would block it
 const ROUTE_STOP_BONUS = 6; // how much likelier a bus is to turn onto a road with stops (or its own route's)
@@ -64,8 +65,10 @@ export function planStop(car: BusCar, minGap: number, dt: number, rng: () => num
   const front = car.s + (car.dir * car.len) / 2;
   let next: RoadStop | null = null;
   let toPole = 0;
+  const served = b.done ? stops.find((st) => st.id === b.done) : undefined;
   for (const st of stops) {
     if (st.dir !== car.dir || st.id === b.done) continue;
+    if (served && served.dir === st.dir && Math.abs(st.s - served.s) < SAME_STOP_M) continue;
     const d = (st.s - front) * car.dir; // from its front to the post
     if (d < -STOP_PAST_M - HERE_M) continue; // already past it
     if (d > APPROACH_M) continue;

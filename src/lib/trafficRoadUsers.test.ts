@@ -563,3 +563,37 @@ test("tile keys are what the layer builds cells with", () => {
   const rider: Car["kind"] = "cyclist";
   assert.ok(VEHICLE_KINDS.includes(rider));
 });
+
+for (const oneway of [0, 1] as const)
+  test(`a tram waits for a car facing it head-on, which ${oneway ? "cannot turn and leaves" : "turns back"}: never through each other`, () => {
+    const track = joinTramLines([buildTileTramLines(mcrTile, [tramLine(-300, 300, 0)])]);
+    // A road a little south of the track, so that an eastbound car in its left lane is right on it.
+    const lineAt = (north: number): [number, number][] => [-300, 300].map((e): [number, number] => [centre.lon + e / mPerLon, centre.lat + north / M_PER_DEG_LAT]);
+    const net = buildNetwork([road(lineAt(0), { cls: "tertiary", oneway, tile: mcrTile })]);
+    const r = net.roads[0];
+    const north = laneOffset(r, 1, 1.8);
+    const shifted = buildNetwork([road(lineAt(-north), { cls: "tertiary", oneway, tile: mcrTile })]);
+    const traffic = new Traffic(seeded(5));
+    traffic.setNetwork(shifted, { ...tramRegion, radiusM: 500 });
+    const car = traffic.cars[0];
+    traffic.cars.length = 0;
+    traffic.cars.push(car);
+    const road0 = shifted.roads[0];
+    Object.assign(car, { kind: "hatchback" as const, len: 4.3, speedFactor: 1, road: road0, s: 250, dir: 1 as const, lane: 1 as const, v: 8, next: undefined, prev: undefined, offset: laneOffset(road0, 1, 1.8) });
+    const trams = new Trams(seeded(6));
+    trams.setNetwork(track);
+    trams.trams = [{ id: 1, line: track.lines[0], s: 400, dir: -1, v: 8, speedFactor: 1, dwell: 0, colour: 0, hs: [NaN, NaN, NaN], gs: [NaN, NaN, NaN] }];
+    traffic.trams = trams;
+    const tram = trams.trams[0];
+    let cleared = false;
+    for (let i = 0; i < 1200; i++) {
+      traffic.step(0.05);
+      trams.step(0.05, traffic.cars);
+      if (!traffic.cars.includes(car) || car.leaving !== undefined || car.dir === -1) cleared = true;
+      // Both run along one line west to east, so their places along it say whether they cross.
+      if (!cleared) assert.ok(tram.s - TRAM_LENGTH_M / 2 > car.s + car.len / 2 - 0.5, `the tram drove into the car at step ${i}`);
+    }
+    assert.ok(cleared, "the car got out of the way");
+    assert.ok(oneway ? !traffic.cars.includes(car) : car.dir === -1);
+    assert.ok(tram.s < 250, `the tram got by, to ${tram.s.toFixed(0)} m`);
+  });
