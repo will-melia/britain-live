@@ -148,6 +148,11 @@ function tidyLabels(map: MapLibreMap) {
     const own = map.getFilter(id) as ExpressionSpecification | undefined;
     map.setFilter(id, own ? ["all", own, landmark] : landmark);
   }
+  // The one-way arrows sit between ground layers, so MapLibre keeps the ground in two pictures and draws the
+  // terrain twice over, every frame. Moved above the last of the ground, it takes one.
+  for (const id of ["road_one_way_arrow", "road_one_way_arrow_opposite"]) {
+    if (map.getLayer(id) && map.getLayer("waterway_line_label")) map.moveLayer(id, "waterway_line_label");
+  }
   // Draw buildings after road, water and POI labels, so they hide the ones behind them.
   // Airport and place names come later in the style and stay on top.
   if (!map.getLayer("airport")) return;

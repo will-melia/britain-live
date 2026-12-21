@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildNetwork, mercX, mercY, type RoadFeature } from "./trafficNetwork.ts";
 import { LIVE_WINDOW_MS, RealTrafficOverlay } from "./trafficRealApply.ts";
-import { Traffic } from "./trafficSim.ts";
+import { focusWeight, Traffic } from "./trafficSim.ts";
 import type { Incident, SiteProfile } from "./trafficRealParse.ts";
 
 const Z = 14;
@@ -161,19 +161,21 @@ test("a measured road takes its time of day from the measured flow alone, not th
   assert.ok(Math.abs(m.density - 1500 / (60 * MPH * 3.6)) < 1e-9, "the measured vehicles per km, as they are");
   assert.ok(!w.timed, "the other carriageway was not measured");
 
+  const region = { x: mercX(0.005), y: mercY(51.502), radiusM: 2000 };
   // How many cars each road gets for a given share of busy-hour demand.
   const cars = (demand: number) => {
     let a = 7;
     const t = new Traffic(() => ((a = (a * 1664525 + 1013904223) >>> 0) / 2 ** 32));
     t.setNetwork(n);
     // A few rounds, as the map does: one round can leave a place or two unfilled.
-    for (let k = 0; k < 10; k++) t.maintain({ x: mercX(0.005), y: mercY(51.502), radiusM: 2000 }, undefined, demand);
+    for (let k = 0; k < 10; k++) t.maintain(region, undefined, demand);
     return { all: t.cars.length, measured: t.cars.filter((c) => c.road === m).length };
   };
   const busy = cars(1);
   const quiet = cars(0.1);
   const weight = (r: (typeof n.roads)[number]) => r.density * (r.length / 1000) * (r.oneway === 0 ? 2 : 1);
-  const unmeasured = n.roads.filter((r) => r !== m).reduce((sum, r) => sum + weight(r), 0);
+  // Streets carry more round the middle of the view; motorways and trunk roads their density as it is.
+  const unmeasured = n.roads.filter((r) => r !== m).reduce((sum, r) => sum + weight(r) * (r.cls === "motorway" ? 1 : focusWeight(r, region)), 0);
   assert.ok(Math.abs(busy.all - (weight(m) + unmeasured)) <= 2, `${busy.all} cars at the busy hour`);
   assert.ok(Math.abs(quiet.all - (weight(m) + unmeasured * 0.1)) <= 2, `${quiet.all} cars at a quiet hour`);
   assert.ok(Math.abs(quiet.measured - busy.measured) <= busy.measured * 0.2, "the measured road is as busy as measured either way");

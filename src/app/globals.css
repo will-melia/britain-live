@@ -40,6 +40,48 @@ body {
   color: #e5e5e5 !important;
 }
 
+/* The layer toggles and data cards. On a wide screen the wrapper is not there and each places itself over the map.
+   On a phone they would cover it all, so they are one scrolling column, closed until asked for. */
+.map-panels {
+  display: contents;
+}
+@media (max-width: 639.98px) {
+  .map-panels {
+    display: none;
+  }
+  .map-panels-open {
+    position: absolute;
+    z-index: 20;
+    top: 7.75rem;
+    bottom: 5rem;
+    left: 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    width: min(20rem, 100% - 5.5rem);
+    overflow-y: auto;
+  }
+  .map-panels-open > * {
+    position: static;
+    flex: none;
+    width: auto;
+    max-width: none;
+    max-height: none;
+  }
+  .map-panels-open > .layer-toggles {
+    order: -1;
+  }
+  /* The clock would show through between the cards. */
+  :has(> .map-panels-open) > .time-of-day {
+    visibility: hidden;
+  }
+  .maplibregl-ctrl-attrib {
+    margin: 0 0.5rem 0.5rem !important;
+    font-size: 10px;
+    line-height: 14px;
+  }
+}
+
 html[data-main="true"] header {
   background-color: #800020;
 }

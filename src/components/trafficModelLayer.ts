@@ -58,6 +58,7 @@ const DECK_TOP_M = 0.3; // the deck's surface above the ground at its ends, to s
 const DECK_DEPTH_M = 1.4; // the slab's thickness, seen from the side
 const DECK_SIDE = new THREE.Color("#8d8a83");
 const DECK_UNDER = new THREE.Color("#5f5d58");
+const DECK_NIGHT = 0.22; // how bright a deck is at full night
 const DECK_HEIGHTS_MS = 1000; // how often the ground at each bridge's ends is looked up again (finer terrain loads)
 
 // Night look. All of it is driven by one number (0 = day, 1 = full night) that the map's clock gives, and is
@@ -72,6 +73,10 @@ const BEAM_MIN = 0.02; // below this the beams are not drawn at all
 const BEAM_LEN_M = 13;
 const BEAM_LEN_BIKE_M = 8;
 const BEAM_LIFT_M = 0.2; // above the road, to stay clear of it in the depth buffer
+// At night the lamps are drawn bigger than life, so head and tail lights show from a distance.
+const LAMP_W_M = 0.34;
+const LAMP_MIN_PX = 2.6;
+const LAMP_MAX_SCALE = 4;
 
 // The roads, and the tram and light rail lines (class "transit") the trams run on.
 const ROAD_FILTER: maplibregl.FilterSpecification = ["match", ["get", "class"], [...ROAD_CLASSES, "transit"], true, false];
@@ -210,8 +215,10 @@ function beamGeometry(): THREE.BufferGeometry {
 // colour does not tint it, and lamp vertices keep their own colour.
 // Lamp 3 is an emergency light: it flashes blue (alternating between the two sides of the vehicle) at all hours,
 // by the clock uFlash (seconds).
-function addLampGlow(material: THREE.MeshStandardMaterial, uniforms: { uHead: { value: number }; uTail: { value: number }; uFlash: { value: number } }) {
+type LampUniforms = { uHead: { value: number }; uTail: { value: number }; uFlash: { value: number }; uLampSize: { value: number } };
+function addLampGlow(material: THREE.MeshStandardMaterial, uniforms: LampUniforms) {
   material.onBeforeCompile = (shader) => {
+    shader.uniforms.uLampSize = uniforms.uLampSize;
     shader.uniforms.uHead = uniforms.uHead;
     shader.uniforms.uTail = uniforms.uTail;
     shader.uniforms.uFlash = uniforms.uFlash;
@@ -221,6 +228,8 @@ function addLampGlow(material: THREE.MeshStandardMaterial, uniforms: { uHead: { 
         `#include <common>
         attribute float lamp;
         attribute float brake;
+        attribute vec3 lampAt;
+        uniform float uLampSize;
         uniform float uHead;
         uniform float uTail;
         uniform float uFlash;
@@ -239,6 +248,11 @@ function addLampGlow(material: THREE.MeshStandardMaterial, uniforms: { uHead: { 
             vLamp = vec3(0.12, 0.38, 1.0) * (0.25 + 3.2 * on);
           }
         }`,
+      )
+      .replace(
+        "#include <begin_vertex>",
+        `#include <begin_vertex>
+        if (lamp > 0.5 && lamp < 2.5) transformed = lampAt + (transformed - lampAt) * uLampSize;`,
       );
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", `#include <common>\n        varying vec3 vLamp;`)
@@ -340,7 +354,7 @@ export function createTrafficLayer(): TrafficLayer {
   let roadUsers: RoadUsers | null = null; // the pedestrians and trams
   let beams: THREE.InstancedMesh | null = null;
   let beamMaterial: THREE.MeshBasicMaterial | null = null;
-  const lampUniforms = { uHead: { value: 0 }, uTail: { value: 0 }, uFlash: { value: 0 } };
+  const lampUniforms = { uHead: { value: 0 }, uTail: { value: 0 }, uFlash: { value: 0 }, uLampSize: { value: 1 } };
   const lamps: LampLevels = { head: 0, tail: 0 };
   let night = 0;
   let clockOffsetMs = 0;
@@ -451,6 +465,8 @@ export function createTrafficLayer(): TrafficLayer {
   scene.add(sun);
 
   const mainMatrix = new THREE.Matrix4();
+  const frustum = new THREE.Frustum();
+  const bounds = new THREE.Sphere();
   const shift = new THREE.Matrix4();
   const basis = new THREE.Matrix4();
   const colX = new THREE.Vector3();
@@ -872,6 +888,7 @@ export function createTrafficLayer(): TrafficLayer {
       mainMatrix.fromArray(args.defaultProjectionData.mainMatrix as unknown as number[]);
       camera.projectionMatrix.copy(mainMatrix).multiply(shift.makeTranslation(origin.x, origin.y, 0));
       camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+      frustum.setFromProjectionMatrix(camera.projectionMatrix);
       haveView = true;
 
       // Night: the lamp levels, the scene lights, and whether the beams are drawn this frame.
@@ -879,6 +896,9 @@ export function createTrafficLayer(): TrafficLayer {
       lampUniforms.uHead.value = lamps.head;
       lampUniforms.uTail.value = lamps.tail;
       lampUniforms.uFlash.value = (now / 1000) % 1000;
+      const pxPerM = 2 ** map.getZoom() / (M_PER_PX_Z0 * Math.cos((map.getCenter().lat * Math.PI) / 180));
+      const lampScale = Math.min(LAMP_MAX_SCALE, Math.max(1, LAMP_MIN_PX / (LAMP_W_M * pxPerM)));
+      lampUniforms.uLampSize.value = 1 + (lampScale - 1) * lamps.head;
       ambient.intensity = AMBIENT_DAY + (AMBIENT_NIGHT - AMBIENT_DAY) * night;
       ambient.color.setRGB(1 + (NIGHT_TINT.r - 1) * night, 1 + (NIGHT_TINT.g - 1) * night, 1 + (NIGHT_TINT.b - 1) * night);
       sun.intensity = SUN_DAY + (SUN_NIGHT - SUN_DAY) * night;
@@ -886,8 +906,8 @@ export function createTrafficLayer(): TrafficLayer {
       if (deckMesh && deckMaterial) {
         deckMesh.visible = decksOn && spans.length > 0;
         deckMesh.position.set(deckAnchor.x - origin.x, deckAnchor.y - origin.y, 0);
-        // Unlit, so dimmed and cooled by hand at night, as the scene lights do the vehicles.
-        const dim = 1 - (1 - AMBIENT_NIGHT / AMBIENT_DAY) * night;
+        // Unlit, so dimmed and cooled by hand at night, to sit with the darkened roads either side.
+        const dim = 1 - (1 - DECK_NIGHT) * night;
         deckMaterial.color.setRGB(dim * (1 + (NIGHT_TINT.r - 1) * night), dim * (1 + (NIGHT_TINT.g - 1) * night), dim);
       }
       if (beamMaterial) beamMaterial.color.setScalar(lamps.head * 0.8);
@@ -920,6 +940,11 @@ export function createTrafficLayer(): TrafficLayer {
             car.h = slow || car.h === undefined ? car.groundH : car.h + (car.groundH - car.h) * (1 - Math.exp(-dt * HEIGHT_EASE_PER_S));
         }
         const perM = car.road.perM;
+        // Off-screen vehicles still drive into view. Skip their meshes and lamps, keeping enough
+        // room for the headlight beam to enter the frame before the vehicle does.
+        bounds.center.set(pose.x - origin.x, pose.y - origin.y, ((car.h ?? 0) + 0.12) * perM);
+        bounds.radius = (car.len / 2 + (withBeams ? BEAM_LEN_M : 5)) * perM;
+        if (!frustum.intersectsSphere(bounds)) continue;
         const slot = slotOf[car.kind];
         const size = perM * pose.scale; // pose.scale drops to 0 as a vehicle stuck at a one-way end shrinks away
         const lengthScale = car.len / VEHICLES[car.kind].length;
@@ -929,7 +954,7 @@ export function createTrafficLayer(): TrafficLayer {
         colX.set(pose.fy * size, -pose.fx * size, 0);
         colY.set(0, 0, size);
         colZ.set(pose.fx * size * lengthScale, pose.fy * size * lengthScale, 0);
-        basis.makeBasis(colX, colY, colZ).setPosition(pose.x - origin.x, pose.y - origin.y, ((car.h ?? 0) + 0.12) * perM);
+        basis.makeBasis(colX, colY, colZ).setPosition(bounds.center);
         const palette = VEHICLE_COLOURS[car.kind];
         slot.mesh.setMatrixAt(slot.count, basis);
         if (car.bus?.route) blinds?.add(car.bus.route, basis);
@@ -995,7 +1020,7 @@ export function createTrafficLayer(): TrafficLayer {
       frames++;
 
       // Keep the cars moving. Nothing to animate: no extra frames (map moves and tile loads still draw).
-      if (n > 0 || (roadUsers && roadUsers.count.peds + roadUsers.count.trams > 0)) askForFrame();
+      if (traffic.cars.length > 0 || (roadUsers && roadUsers.count.peds + roadUsers.count.trams > 0)) askForFrame();
       else if (busy && !removed) map.triggerRepaint();
     },
 

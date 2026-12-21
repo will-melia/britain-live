@@ -21,6 +21,13 @@ const ROAD_MINOR = "night-road-minor";
 const BUILDING = "building-3d";
 const TINTED = [BUILDING, ROOFS];
 
+// The city glows are for the wide view: at street level they would be bright blobs over the roads.
+const CITY_FADE_ZOOM = 13;
+const CITY_GONE_ZOOM = 15;
+// Likewise the orange of built-up land, which is turned down close in so the streets and cars read against it.
+const URBAN_FAR = 0.55;
+const URBAN_NEAR = 0.14;
+
 const SKY_DAY = { sky: "#8cbfe8", horizon: "#e4eef6", fog: "#dfe7ee" };
 const SKY_NIGHT = { sky: "#030814", horizon: "#16223f", fog: "#0a1124" };
 
@@ -66,9 +73,12 @@ export default function NightLayer({ map, dark }: { map: MapLibreMap; dark: numb
       if (map.getLayer(id)) map.setPaintProperty(id, prop as "fill-opacity", value as never);
     };
     set(DIM, "fill-opacity", d * 0.86);
-    set(CITY_GLOW, "circle-opacity", d * 0.5);
-    set(CITY_CORE, "circle-opacity", d * 0.95);
-    set(URBAN, "fill-opacity", d * 0.55);
+    const fade = (zoomFrom: number, near: number, zoomTo: number, far: number): ExpressionSpecification => [
+      "interpolate", ["linear"], ["zoom"], zoomFrom, near, zoomTo, far,
+    ];
+    set(CITY_GLOW, "circle-opacity", fade(CITY_FADE_ZOOM, d * 0.5, CITY_GONE_ZOOM, 0));
+    set(CITY_CORE, "circle-opacity", fade(CITY_FADE_ZOOM, d * 0.95, CITY_GONE_ZOOM, 0));
+    set(URBAN, "fill-opacity", fade(14, d * URBAN_FAR, 16, d * URBAN_NEAR));
     set(ROAD_MAJOR, "line-opacity", d * 0.95);
     set(ROAD_MINOR, "line-opacity", d * 0.6);
     map.setSky({
@@ -148,7 +158,7 @@ export default function NightLayer({ map, dark }: { map: MapLibreMap; dark: numb
       );
       map.addLayer(
         {
-          id: CITY_GLOW, type: "circle", source: "night-places",
+          id: CITY_GLOW, type: "circle", source: "night-places", maxzoom: CITY_GONE_ZOOM,
           paint: {
             "circle-color": "#ff9a3c",
             "circle-radius": radius(1.6),
@@ -161,7 +171,7 @@ export default function NightLayer({ map, dark }: { map: MapLibreMap; dark: numb
       );
       map.addLayer(
         {
-          id: CITY_CORE, type: "circle", source: "night-places",
+          id: CITY_CORE, type: "circle", source: "night-places", maxzoom: CITY_GONE_ZOOM,
           paint: {
             "circle-color": "#ffe2a8",
             "circle-radius": radius(0.5),

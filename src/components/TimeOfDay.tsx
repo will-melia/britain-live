@@ -89,7 +89,7 @@ export default function TimeOfDay({
   );
 
   return (
-    <div className="pointer-events-auto absolute bottom-4 left-4 z-10 w-56 rounded-2xl bg-neutral-900/75 px-3 py-2 text-neutral-200 shadow-xl shadow-black/30 ring-1 ring-white/10 backdrop-blur-xl">
+    <div className="time-of-day pointer-events-auto absolute bottom-4 left-4 z-10 w-56 max-sm:bottom-20 rounded-2xl bg-neutral-900/75 px-3 py-2 text-neutral-200 shadow-xl shadow-black/30 ring-1 ring-white/10 backdrop-blur-xl">
       <div className="flex items-baseline justify-between">
         <span className="font-mono text-2xl font-semibold tabular-nums text-white" aria-label="UK time">
           {timeFmt.format(date)}
@@ -100,7 +100,7 @@ export default function TimeOfDay({
         <span>{phase}</span>
         <span className="font-mono tabular-nums">{formatLux(lux)} lux</span>
       </div>
-      <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-white/10" aria-hidden="true">
+      <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-white/10 max-sm:hidden" aria-hidden="true">
         <div className="h-full rounded-full bg-amber-300/80" style={{ width: `${Math.round((1 - dark) * 100)}%` }} />
       </div>
       <div className="mt-1 flex items-center justify-between text-xs text-neutral-400">
@@ -114,7 +114,7 @@ export default function TimeOfDay({
       <p className="mt-1 text-[10px] leading-tight text-neutral-500">
         {mode === "day" && "Day preview, not the real time. "}
         {mode === "night" && "Night preview, not the real time. "}
-        Modelled from sun position: clear sky, no moon or cloud.
+        <span className="max-sm:hidden">Modelled from sun position: clear sky, no moon or cloud.</span>
       </p>
     </div>
   );

@@ -2,6 +2,7 @@
 
 import type * as maplibregl from "maplibre-gl";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { isHelicopter } from "@/lib/aircraft";
 import { aircraftKind, type AircraftKind } from "@/lib/aircraftKind";
 import { MODELS } from "./aircraftModels";
@@ -225,16 +226,19 @@ export default function PlanesLayer({ map, visible }: { map: maplibregl.Map; vis
         <div>{status}</div>
         <div className="text-neutral-400">Aircraft data from adsb.lol, ODbL 1.0.</div>
       </div>
-      {selected && (
-        <div ref={anchorRef} className="pointer-events-none absolute left-0 top-0 z-40" style={{ display: "none" }}>
-          <div className="absolute -left-5 -top-5 h-10 w-10 rounded-full border-2 border-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.7)]" />
-          <div ref={cardRef} className="pointer-events-auto absolute left-0 top-0 w-72">
-            <button type="button" aria-label="Close aircraft details" className="card-close z-10" onClick={() => setSelectedId(null)}>
-              ×
-            </button>
-          </div>
-        </div>
-      )}
+      {selected &&
+        // Placed over the map itself: on a phone the status box above sits in a panel that can be closed.
+        createPortal(
+          <div ref={anchorRef} className="pointer-events-none absolute left-0 top-0 z-40" style={{ display: "none" }}>
+            <div className="absolute -left-5 -top-5 h-10 w-10 rounded-full border-2 border-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.7)]" />
+            <div ref={cardRef} className="pointer-events-auto absolute left-0 top-0 w-72">
+              <button type="button" aria-label="Close aircraft details" className="card-close z-10" onClick={() => setSelectedId(null)}>
+                ×
+              </button>
+            </div>
+          </div>,
+          map.getContainer().parentElement!,
+        )}
     </>
   );
 }

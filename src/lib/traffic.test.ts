@@ -593,7 +593,7 @@ const tJunction = () => {
   return { net, main, side, entry: main.cum[entry.i] };
 };
 const place = (car: Car, road: Car["road"], s: number, v: number) =>
-  Object.assign(car, { road, s, dir: 1 as const, lane: 1 as const, v, speedFactor: 1, len: 4.3, next: undefined, prev: undefined, wait: 0 });
+  Object.assign(car, { road, s, dir: 1 as const, lane: 1 as const, v, kind: "hatchback" as VehicleKind, speedFactor: 1, len: 4.3, next: undefined, prev: undefined, wait: 0, boxes: undefined, waiting: undefined, bus: undefined });
 
 test("a car joining from a side road waits for traffic on the main road, then goes", () => {
   const { net, main, side, entry } = tJunction();
