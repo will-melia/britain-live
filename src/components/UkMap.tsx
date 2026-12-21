@@ -18,6 +18,7 @@ import TrafficLayer from "./TrafficLayer";
 import TrainsLayer from "./TrainsLayer";
 import WeatherLayer from "./WeatherLayer";
 import WeatherMapsLayer from "./WeatherMapsLayer";
+import { keepGroundCache } from "./terrainCache";
 import {
   MAP_MAX_PITCH,
   MAP_STYLE_URL,
@@ -190,6 +191,8 @@ export default function UkMap() {
         customAttribution: TERRAIN_ATTRIBUTION,
       },
     });
+
+    keepGroundCache(map); // moving icons must not repaint the whole ground (see terrainCache.ts)
 
     // Gradual tilt: flat when zoomed out, angled when zoomed in.
     // Skipped during programmatic flights: setPitch() would cancel them. Those pass the target pitch themselves.

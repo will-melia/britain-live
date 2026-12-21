@@ -19,7 +19,7 @@ import { londonLevel } from "@/lib/speedLimits";
 import { buildStopModels, STOP_PLATE_LONDON, STOP_PLATE_OTHER } from "./busStopModels";
 import { bridgeSpans, deckHeight, type Span } from "@/lib/bridges";
 import { trafficDemand } from "@/lib/trafficDemand";
-import { carPose, lampLevels, MAX_CARS, Traffic, VEHICLES, VEHICLE_KINDS, type LampLevels, type Pose, type VehicleKind } from "@/lib/trafficSim";
+import { carPose, lampLevels, MAX_CARS, pointAt, Traffic, VEHICLES, VEHICLE_KINDS, type LampLevels, type Pose, type VehicleKind } from "@/lib/trafficSim";
 import { RealTrafficOverlay, type RealData } from "@/lib/trafficRealApply";
 import { BusRouteOverlay } from "@/lib/busRouteMatch";
 import { createBusBlinds } from "./busBlinds";
@@ -179,6 +179,8 @@ function toRoadFeatures(features: maplibregl.GeoJSONFeature[], tile: TileId): Ro
 
 export type TrafficLayer = maplibregl.CustomLayerInterface & {
   carCount: () => number;
+  // For measuring (scripts and the console): what is being simulated, and the time the last frames spent here.
+  stats: () => { cars: number; onScreen: number; standing: number; gaveUp: number; frames: number; stepMs: number; renderMs: number };
   // The night level 0..1 (0 = day): lamps, beams and the dimmer, cooler light on the bodies follow it.
   setNight: (night: number) => void;
   // Whether bridge decks are drawn (they stand in for the map's own bridge roads, so they follow the Roads toggle).
@@ -346,6 +348,9 @@ export function createTrafficLayer(): TrafficLayer {
   const shownMs = () => Date.now() + clockOffsetMs;
   const applyReal = () => real.apply(traffic.net, new Date(shownMs()), new Date());
   let removed = false;
+  let frames = 0; // frames drawn, and the total time they took (see stats)
+  let stepTotal = 0;
+  let renderTotal = 0;
   let junctionDisplay: ReturnType<typeof createJunctionDisplay> | null = null;
 
   // Bus stops in the current network, drawn as a post with a flag and, at some, a shelter.
@@ -846,6 +851,7 @@ export function createTrafficLayer(): TrafficLayer {
         haveView = false;
         return;
       }
+      const started = performance.now();
       // The display frame's own timestamp, so motion is even however long the map took to draw.
       const now = (document.timeline?.currentTime as number | null) ?? performance.now();
       const gap = lastFrame ? now - lastFrame : 0;
@@ -855,8 +861,10 @@ export function createTrafficLayer(): TrafficLayer {
       const busy = updateNetwork(now);
       updateDecks(now);
       traffic.setClock(Date.now() / 1000); // the lights run on wall time: the same for every visitor
+      const stepStarted = performance.now();
       traffic.step(dt);
       roadUsers?.step(dt, traffic.cars, map.getZoom());
+      stepTotal += performance.now() - stepStarted;
       frame++;
 
       const c = maplibregl.MercatorCoordinate.fromLngLat(map.getCenter());
@@ -983,6 +991,8 @@ export function createTrafficLayer(): TrafficLayer {
 
       renderer.resetState();
       renderer.render(scene, camera);
+      renderTotal += performance.now() - started;
+      frames++;
 
       // Keep the cars moving. Nothing to animate: no extra frames (map moves and tile loads still draw).
       if (n > 0 || (roadUsers && roadUsers.count.peds + roadUsers.count.trams > 0)) askForFrame();
@@ -990,6 +1000,19 @@ export function createTrafficLayer(): TrafficLayer {
     },
 
     carCount: () => shown,
+
+    stats: () => {
+      let onScreen = 0;
+      let standing = 0;
+      for (const car of traffic.cars) {
+        const p = pointAt(car.road, car.s, [0, 0]);
+        if (offScreen(p[0], p[1])) continue;
+        onScreen++;
+        if (car.v < 0.5) standing++;
+      }
+      const per = (total: number) => (frames ? total / frames : 0);
+      return { cars: traffic.cars.length, onScreen, standing, gaveUp: traffic.gaveUp, frames, stepMs: per(stepTotal), renderMs: per(renderTotal) };
+    },
 
     setNight(value) {
       night = Math.min(1, Math.max(0, value));
