@@ -5,18 +5,33 @@ import {
   joinTiles,
   lonOf,
   latOf,
+  mercX,
+  mercY,
   ROAD_CLASSES,
   tileKey,
   type RoadFeature,
   type Road,
   type TileId,
 } from "@/lib/trafficNetwork";
+import { BuiltUpMap, BUILT_LANDUSE, type Pt } from "@/lib/builtUp";
+import { BusStopIndex, type BusStopPoint, type RoadStop } from "@/lib/busStops";
+import { londonLevel } from "@/lib/speedLimits";
+import { buildStopModels, STOP_PLATE_LONDON, STOP_PLATE_OTHER } from "./busStopModels";
 import { bridgeSpans, deckHeight, type Span } from "@/lib/bridges";
+import { trafficDemand } from "@/lib/trafficDemand";
 import { carPose, lampLevels, MAX_CARS, Traffic, VEHICLES, VEHICLE_KINDS, type LampLevels, type Pose, type VehicleKind } from "@/lib/trafficSim";
+import { RealTrafficOverlay, type RealData } from "@/lib/trafficRealApply";
+import { BusRouteOverlay } from "@/lib/busRouteMatch";
+import { createBusBlinds } from "./busBlinds";
 import { buildVehicleModel, VEHICLE_COLOURS } from "./trafficVehicleModels";
+import { createJunctionDisplay } from "./trafficSignalModels";
 import { DECK_COLOURS, edgesM } from "./streetStyle";
+import { buildTileTramLines, joinTramLines, type TramLine } from "@/lib/trafficTrams";
+import { RoadUsers } from "./trafficRoadUsersLayer";
 
 export const TRAFFIC_LAYER = "traffic-3d";
+const MAX_STOPS = 600; // bus stops drawn at once
+const ZERO_MATRIX = new THREE.Matrix4().makeScale(0, 0, 0); // an instance that is not there
 // Below this zoom cars would be a few pixels long, so none are simulated or drawn.
 export const TRAFFIC_MIN_ZOOM = 16;
 
@@ -36,6 +51,7 @@ const KEEP_CELLS = 400; // cells kept in memory once built
 const KEEP_DECODED = 60; // read map tiles kept between frames while cells are built
 const TARGET_FPS = 60; // the cars' frame rate cap, on displays faster than this
 const HEIGHT_EVERY = 20; // frames between ground-height lookups for each car
+const HEIGHT_MAX_AGE_MS = 1000; // and never longer than this between them, however slow the frames
 const HEIGHT_EASE_PER_S = 4; // how fast the drawn height follows the last lookup, so cars glide over bumps, not hop
 // Bridge decks: level between where each bridge meets the ground (see bridges.ts), drawn as slabs.
 const DECK_TOP_M = 0.3; // the deck's surface above the ground at its ends, to stay clear of the terrain
@@ -57,7 +73,12 @@ const BEAM_LEN_M = 13;
 const BEAM_LEN_BIKE_M = 8;
 const BEAM_LIFT_M = 0.2; // above the road, to stay clear of it in the depth buffer
 
-const ROAD_FILTER: maplibregl.FilterSpecification = ["match", ["get", "class"], ROAD_CLASSES, true, false];
+// The roads, and the tram and light rail lines (class "transit") the trams run on.
+const ROAD_FILTER: maplibregl.FilterSpecification = ["match", ["get", "class"], [...ROAD_CLASSES, "transit"], true, false];
+// What else is read from the same tiles: bus stops (poi), built-up land (landuse) and buildings, for the bus
+// stops and speed limits. Nothing is fetched for them: they are in the tiles the map already has.
+const BUS_FILTER: maplibregl.FilterSpecification = ["all", ["==", ["get", "class"], "bus"], ["==", ["get", "subclass"], "bus_stop"]];
+const LANDUSE_FILTER: maplibregl.FilterSpecification = ["match", ["get", "class"], BUILT_LANDUSE, true, false];
 
 // The few MapLibre internals used to read one tile's roads instead of every loaded tile's. All optional:
 // if a MapLibre update moves them, the public querySourceFeatures is used instead.
@@ -93,6 +114,46 @@ function featureLines(f: maplibregl.GeoJSONFeature, tile: TileId): { xy?: [numbe
   return lines.map((coords) => ({ coords: coords as [number, number][] }));
 }
 
+// A feature's rings or points in Mercator, from the tile's own coordinates when MapLibre exposes them, else GeoJSON.
+function featureRings(f: maplibregl.GeoJSONFeature, tile: TileId): Pt[][] {
+  const vt = (f as unknown as { _vectorTileFeature?: VtFeature })._vectorTileFeature;
+  if (vt?.loadGeometry) {
+    const extent = vt.extent ?? 4096;
+    const n = 2 ** tile.z;
+    return vt.loadGeometry().map((ring) => ring.map((p): Pt => [(tile.x + p.x / extent) / n, (tile.y + p.y / extent) / n]));
+  }
+  const g = f.geometry;
+  const ll = (c: number[]): Pt => [mercX(c[0]), mercY(c[1])];
+  if (g.type === "Point") return [[ll(g.coordinates)]];
+  if (g.type === "Polygon") return g.coordinates.map((ring) => ring.map(ll));
+  if (g.type === "MultiPolygon") return g.coordinates.flatMap((poly) => poly.map((ring) => ring.map(ll)));
+  return [];
+}
+
+// Reads the built-up land, buildings and bus stops of one map tile into the shared indexes.
+function readArea(
+  tile: TileId,
+  query: (layer: string, filter?: maplibregl.FilterSpecification) => maplibregl.GeoJSONFeature[],
+  built: BuiltUpMap,
+  stops: BusStopIndex,
+) {
+  const key = tileKey(tile);
+  if (built.hasTile(key) && stops.hasTile(key)) return;
+  const landuse = query("landuse", LANDUSE_FILTER).map((f) => featureRings(f, tile)).filter((r) => r.length);
+  const buildings: Pt[] = [];
+  for (const f of query("building")) {
+    const ring = featureRings(f, tile)[0];
+    if (ring?.length) buildings.push(ring[0]);
+  }
+  built.addTile(key, landuse, buildings);
+  const points: BusStopPoint[] = [];
+  for (const f of query("poi", BUS_FILTER)) {
+    const p = featureRings(f, tile)[0]?.[0];
+    if (p) points.push({ x: p[0], y: p[1], name: typeof f.properties.name === "string" ? f.properties.name : undefined });
+  }
+  stops.addTile(key, points);
+}
+
 function toRoadFeatures(features: maplibregl.GeoJSONFeature[], tile: TileId): RoadFeature[] {
   const out: RoadFeature[] = [];
   for (const f of features) {
@@ -101,8 +162,11 @@ function toRoadFeatures(features: maplibregl.GeoJSONFeature[], tile: TileId): Ro
       out.push({
         cls: p.class,
         subclass: p.subclass,
+        service: p.service,
         access: p.access,
         brunnel: p.brunnel,
+        expressway: Number(p.expressway) === 1,
+        maxspeed: p.maxspeed, // OpenFreeMap's tiles have none; used if a tile ever does
         oneway: Number(p.oneway) || 0,
         ramp: Number(p.ramp) || 0,
         coords: line.coords,
@@ -119,6 +183,10 @@ export type TrafficLayer = maplibregl.CustomLayerInterface & {
   setNight: (night: number) => void;
   // Whether bridge decks are drawn (they stand in for the map's own bridge roads, so they follow the Roads toggle).
   setDecks: (on: boolean) => void;
+  // Real incidents and measured speeds that shape the simulated roads (see trafficRealApply.ts). Parts not given are kept.
+  setRealTraffic: (data: Partial<RealData>) => void;
+  // How far the map's clock is from the real time (the Day / Night previews), so traffic demand follows the time shown.
+  setClockOffset: (ms: number) => void;
 };
 
 // One soft wedge of light on the ground, nose along +Z from 0 to 1, bright at the vehicle and fading to
@@ -138,10 +206,13 @@ function beamGeometry(): THREE.BufferGeometry {
 // by a level that is the same for every vehicle (uHead, uTail) plus, for tail lamps, the vehicle's own brake
 // level (the per-instance attribute "brake"). The glow is added to the emissive term, so the instance's body
 // colour does not tint it, and lamp vertices keep their own colour.
-function addLampGlow(material: THREE.MeshStandardMaterial, uniforms: { uHead: { value: number }; uTail: { value: number } }) {
+// Lamp 3 is an emergency light: it flashes blue (alternating between the two sides of the vehicle) at all hours,
+// by the clock uFlash (seconds).
+function addLampGlow(material: THREE.MeshStandardMaterial, uniforms: { uHead: { value: number }; uTail: { value: number }; uFlash: { value: number } }) {
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uHead = uniforms.uHead;
     shader.uniforms.uTail = uniforms.uTail;
+    shader.uniforms.uFlash = uniforms.uFlash;
     shader.vertexShader = shader.vertexShader
       .replace(
         "#include <common>",
@@ -150,6 +221,7 @@ function addLampGlow(material: THREE.MeshStandardMaterial, uniforms: { uHead: { 
         attribute float brake;
         uniform float uHead;
         uniform float uTail;
+        uniform float uFlash;
         varying vec3 vLamp;`,
       )
       .replace(
@@ -159,7 +231,11 @@ function addLampGlow(material: THREE.MeshStandardMaterial, uniforms: { uHead: { 
         if (lamp > 0.5) {
           vColor.rgb = color.rgb;
           if (lamp < 1.5) vLamp = vec3(1.0, 0.92, 0.72) * (uHead * 2.2);
-          else vLamp = vec3(1.0, 0.07, 0.04) * (min(1.0, uTail + brake) * 2.4);
+          else if (lamp < 2.5) vLamp = vec3(1.0, 0.07, 0.04) * (min(1.0, uTail + brake) * 2.4);
+          else {
+            float on = step(0.0, sin(uFlash * 14.0 + (position.x > 0.0 ? 0.0 : 3.14159)));
+            vLamp = vec3(0.12, 0.38, 1.0) * (0.25 + 3.2 * on);
+          }
         }`,
       );
     shader.fragmentShader = shader.fragmentShader
@@ -243,17 +319,64 @@ export function createTrafficLayer(): TrafficLayer {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera();
   const traffic = new Traffic();
+  const real = new RealTrafficOverlay();
+  // London's bus routes, read from our own server for the tiles round the view (busRouteMatch.ts).
+  const busRoutes = new BusRouteOverlay(() => {
+    if (removed) return;
+    busRoutes.apply(traffic.net);
+    traffic.addBuses();
+    map.triggerRepaint();
+  });
+  traffic.busRoutes = busRoutes.index;
+  traffic.routesFull = () => busRoutes.full;
+  let blinds: ReturnType<typeof createBusBlinds> | null = null; // route numbers on the buses
   // One InstancedMesh per vehicle kind: six draw calls at most, however many vehicles there are.
   type Slot = { kind: VehicleKind; mesh: THREE.InstancedMesh; count: number; brake: THREE.InstancedBufferAttribute };
   const slots: Slot[] = [];
   const slotOf = {} as Record<VehicleKind, Slot>;
   let material: THREE.MeshStandardMaterial | null = null;
+  let roadUsers: RoadUsers | null = null; // the pedestrians and trams
   let beams: THREE.InstancedMesh | null = null;
   let beamMaterial: THREE.MeshBasicMaterial | null = null;
-  const lampUniforms = { uHead: { value: 0 }, uTail: { value: 0 } };
+  const lampUniforms = { uHead: { value: 0 }, uTail: { value: 0 }, uFlash: { value: 0 } };
   const lamps: LampLevels = { head: 0, tail: 0 };
   let night = 0;
+  let clockOffsetMs = 0;
+  // Time of day (measured traffic and the demand profile) follows the clock shown; live incidents only near real time.
+  const shownMs = () => Date.now() + clockOffsetMs;
+  const applyReal = () => real.apply(traffic.net, new Date(shownMs()), new Date());
   let removed = false;
+  let junctionDisplay: ReturnType<typeof createJunctionDisplay> | null = null;
+
+  // Bus stops in the current network, drawn as a post with a flag and, at some, a shelter.
+  type StopMeshes = { pole: THREE.InstancedMesh; plate: THREE.InstancedMesh; shelter: THREE.InstancedMesh };
+  let stopMeshes: StopMeshes | null = null;
+  let stopMaterial: THREE.MeshStandardMaterial | null = null;
+  let shelterMaterial: THREE.MeshStandardMaterial | null = null;
+  let stopList: (RoadStop & { height?: number; shelter: boolean; london: boolean })[] = [];
+  const stopMatrix = new THREE.Matrix4();
+  const stopX = new THREE.Vector3();
+  const stopY = new THREE.Vector3();
+  const stopZ = new THREE.Vector3();
+  const plateRed = new THREE.Color(STOP_PLATE_LONDON);
+  const plateBlue = new THREE.Color(STOP_PLATE_OTHER);
+
+  // Every stop post in the network once (a two-way road's stop on each side is a post of its own).
+  function collectStops(net: { roads: Road[] }) {
+    const seen = new Set<string>();
+    stopList = [];
+    for (const road of net.roads)
+      for (const st of road.stops ?? []) {
+        const k = `${st.x}/${st.y}`;
+        if (seen.has(k) || stopList.length >= MAX_STOPS) continue;
+        seen.add(k);
+        stopList.push({
+          ...st,
+          shelter: Math.floor(st.x * 1e7) % 100 < 45,
+          london: londonLevel(lonOf(st.x), latOf(st.y)) > 0,
+        });
+      }
+  }
 
   // Bridges in the current network, the ground height at each one's ends (by span key), and their decks.
   let spans: Span[] = [];
@@ -295,10 +418,12 @@ export function createTrafficLayer(): TrafficLayer {
   // only part loaded (zoomed in close, MapLibre loads small tiles near the camera, so the cells round the view
   // are never fully loaded) is built from the part it has, and built again as more of it loads: road ids are
   // stable, so vehicles carry on along the new copy (Traffic.setNetwork).
-  type Cell = { roads: Road[]; used: number; done: boolean; sig: string; ver: number };
+  type Cell = { roads: Road[]; trams: TramLine[]; used: number; done: boolean; sig: string; ver: number };
   const cellRoads = new Map<string, Cell>();
   let cellVer = 0;
   const decoded = new Map<string, RoadFeature[]>(); // a map tile's road lines, read while building cells
+  const built = new BuiltUpMap(); // built-up land, from the tiles read so far (speed limits)
+  const stopIndex = new BusStopIndex(); // bus stop posts, from the tiles read so far
   let netKey = "";
   let tilesArrived = true;
   let waitingCells = false; // some cells near the view are not built yet
@@ -396,6 +521,12 @@ export function createTrafficLayer(): TrafficLayer {
         out.set(tileKey(t), () => {
           const found: maplibregl.GeoJSONFeature[] = [];
           tile.querySourceFeatures!(found, params);
+          const layerQuery = (layer: string, filter?: maplibregl.FilterSpecification) => {
+            const list: maplibregl.GeoJSONFeature[] = [];
+            tile.querySourceFeatures!(list, { ...params, sourceLayer: layer, filter });
+            return list;
+          };
+          readArea(t, layerQuery, built, stopIndex);
           return toRoadFeatures(found, t);
         });
       }
@@ -409,7 +540,20 @@ export function createTrafficLayer(): TrafficLayer {
       if (entry) entry.list.push(f);
       else byTile.set(key, { tile: t, list: [f] });
     }
-    for (const [key, { tile, list }] of byTile) out.set(key, () => toRoadFeatures(list, tile));
+    // The same tiles' other layers, for the speed limits and bus stops (read for every tile at once here).
+    const area = new Map<string, Map<string, maplibregl.GeoJSONFeature[]>>();
+    for (const [layer, filter] of [["poi", BUS_FILTER], ["landuse", LANDUSE_FILTER], ["building", undefined]] as const)
+      for (const f of map.querySourceFeatures(SOURCE, { sourceLayer: layer, filter })) {
+        const key = tileKey({ z: f._z, x: f._x, y: f._y } as TileId);
+        const layers = area.get(key) ?? new Map();
+        layers.set(layer, [...(layers.get(layer) ?? []), f]);
+        area.set(key, layers);
+      }
+    for (const [key, { tile, list }] of byTile)
+      out.set(key, () => {
+        readArea(tile, (layer) => area.get(key)?.get(layer) ?? [], built, stopIndex);
+        return toRoadFeatures(list, tile);
+      });
     return out;
   }
 
@@ -482,7 +626,14 @@ export function createTrafficLayer(): TrafficLayer {
         }
         for (const f of list) features.push(f);
       }
-      cellRoads.set(tileKey(cell), { roads: buildTileRoads(cell, features), used: start, done: !!full, sig, ver: ++cellVer });
+      cellRoads.set(tileKey(cell), {
+        roads: buildTileRoads(cell, features, { builtUp: built, stops: stopIndex }),
+        trams: buildTileTramLines(cell, features),
+        used: start,
+        done: !!full,
+        sig,
+        ver: ++cellVer,
+      });
     }
     // Read tiles are only needed while their cells are built; a later load brings them back.
     if (decoded.size > KEEP_DECODED) decoded.clear();
@@ -513,6 +664,11 @@ export function createTrafficLayer(): TrafficLayer {
       netKey = key;
       const net = joinTiles(have.map((k) => cellRoads.get(k)!.roads));
       traffic.setNetwork(net);
+      applyReal();
+      busRoutes.apply(net);
+      traffic.addBuses();
+      collectStops(net);
+      roadUsers?.setNetwork(net, joinTramLines(have.map((k) => cellRoads.get(k)!.trams)));
       ({ spans, spanOf } = bridgeSpans(net));
       const live = new Set(spans.map((s) => s.key));
       for (const k of endHeights.keys()) if (!live.has(k)) endHeights.delete(k);
@@ -523,7 +679,10 @@ export function createTrafficLayer(): TrafficLayer {
     }
     if (now - lastMaintain > MAINTAIN_MS) {
       lastMaintain = now;
-      traffic.maintain(region, offScreen);
+      if (real.due(new Date(shownMs()), new Date())) applyReal();
+      busRoutes.request(region);
+      traffic.maintain(region, offScreen, trafficDemand(shownMs()));
+      roadUsers?.maintain(now, region, map.getZoom(), offScreen);
     }
     if (more) lastCheck = -Infinity; // carry on next frame
     return more;
@@ -558,6 +717,36 @@ export function createTrafficLayer(): TrafficLayer {
     raf = requestAnimationFrame(tick);
   }
 
+  // Places the bus stops in view: each on the ground (looked up now and then, staggered like the cars'), its flag
+  // facing along the road, its shelter on the pavement side.
+  function drawStops(perM: number) {
+    if (!stopMeshes) return;
+    let n = 0;
+    for (let i = 0; i < stopList.length; i++) {
+      const st = stopList[i];
+      if (offScreen(st.x, st.y)) continue;
+      if (st.height === undefined || (frame + i) % 120 === 0) {
+        const h = map.queryTerrainElevation([lonOf(st.x), latOf(st.y)]);
+        if (h != null) st.height = h;
+      }
+      stopX.set(st.fy * st.side * perM, -st.fx * st.side * perM, 0);
+      stopY.set(0, 0, perM);
+      stopZ.set(st.fx * st.side * perM, st.fy * st.side * perM, 0);
+      stopMatrix.makeBasis(stopX, stopY, stopZ).setPosition(st.x - origin.x, st.y - origin.y, (st.height ?? 0) * perM);
+      stopMeshes.pole.setMatrixAt(n, stopMatrix);
+      stopMeshes.plate.setMatrixAt(n, stopMatrix);
+      stopMeshes.plate.setColorAt(n, st.london ? plateRed : plateBlue);
+      stopMeshes.shelter.setMatrixAt(n, st.shelter ? stopMatrix : ZERO_MATRIX);
+      n++;
+    }
+    for (const mesh of Object.values(stopMeshes)) {
+      mesh.count = n;
+      mesh.visible = n > 0;
+      mesh.instanceMatrix.needsUpdate = true;
+    }
+    if (stopMeshes.plate.instanceColor) stopMeshes.plate.instanceColor.needsUpdate = true;
+  }
+
   return {
     id: TRAFFIC_LAYER,
     type: "custom",
@@ -584,6 +773,9 @@ export function createTrafficLayer(): TrafficLayer {
         slots.push(slot);
         slotOf[kind] = slot;
       }
+      roadUsers = new RoadUsers(scene, material);
+      traffic.crossings = roadUsers.crossings;
+      traffic.trams = roadUsers.trams; // cars and trams give way to each other on shared streets
       // The headlight beams: one mesh, one instance per vehicle, drawn only while the lights are on.
       beamMaterial = new THREE.MeshBasicMaterial({
         vertexColors: true,
@@ -604,6 +796,27 @@ export function createTrafficLayer(): TrafficLayer {
       deckMesh = new THREE.Mesh(new THREE.BufferGeometry(), deckMaterial);
       deckMesh.frustumCulled = false;
       scene.add(deckMesh);
+      junctionDisplay = createJunctionDisplay(scene);
+      blinds = createBusBlinds(scene);
+      // Bus stops: post, flag and shelter, one instanced mesh each.
+      const models = buildStopModels();
+      stopMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.3 });
+      shelterMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.3, metalness: 0.1, transparent: true, opacity: 0.45, depthWrite: false });
+      const makeStops = (geometry: THREE.BufferGeometry, material: THREE.Material) => {
+        const mesh = new THREE.InstancedMesh(geometry, material, MAX_STOPS);
+        mesh.frustumCulled = false;
+        mesh.count = 0;
+        mesh.visible = false;
+        scene.add(mesh);
+        return mesh;
+      };
+      stopMeshes = {
+        pole: makeStops(models.pole, stopMaterial),
+        plate: makeStops(models.plate, stopMaterial),
+        shelter: makeStops(models.shelter, shelterMaterial),
+      };
+      stopMeshes.plate.setColorAt(0, plateRed); // allocates the colour buffer before the first draw
+      stopMeshes.shelter.renderOrder = 2; // after the opaque things, so it can show them through
       m.on("sourcedata", onSourceData);
     },
 
@@ -612,10 +825,16 @@ export function createTrafficLayer(): TrafficLayer {
       if (raf) cancelAnimationFrame(raf);
       m.off("sourcedata", onSourceData);
       for (const slot of slots) slot.mesh.geometry.dispose();
+      roadUsers?.dispose();
       beams?.geometry.dispose();
       beamMaterial?.dispose();
+      junctionDisplay?.dispose();
+      blinds?.dispose();
       deckMesh?.geometry.dispose();
       deckMaterial?.dispose();
+      if (stopMeshes) for (const mesh of Object.values(stopMeshes)) mesh.geometry.dispose();
+      stopMaterial?.dispose();
+      shelterMaterial?.dispose();
       material?.dispose();
       renderer.dispose();
     },
@@ -635,7 +854,9 @@ export function createTrafficLayer(): TrafficLayer {
       lastFrame = now;
       const busy = updateNetwork(now);
       updateDecks(now);
+      traffic.setClock(Date.now() / 1000); // the lights run on wall time: the same for every visitor
       traffic.step(dt);
+      roadUsers?.step(dt, traffic.cars, map.getZoom());
       frame++;
 
       const c = maplibregl.MercatorCoordinate.fromLngLat(map.getCenter());
@@ -649,6 +870,7 @@ export function createTrafficLayer(): TrafficLayer {
       lampLevels(night, lamps);
       lampUniforms.uHead.value = lamps.head;
       lampUniforms.uTail.value = lamps.tail;
+      lampUniforms.uFlash.value = (now / 1000) % 1000;
       ambient.intensity = AMBIENT_DAY + (AMBIENT_NIGHT - AMBIENT_DAY) * night;
       ambient.color.setRGB(1 + (NIGHT_TINT.r - 1) * night, 1 + (NIGHT_TINT.g - 1) * night, 1 + (NIGHT_TINT.b - 1) * night);
       sun.intensity = SUN_DAY + (SUN_NIGHT - SUN_DAY) * night;
@@ -662,7 +884,11 @@ export function createTrafficLayer(): TrafficLayer {
       }
       if (beamMaterial) beamMaterial.color.setScalar(lamps.head * 0.8);
 
+      // At a crawl (slow GPU, software rendering) "every so many frames" can be a minute, and cars sat metres under
+      // terrain that had loaded since: then look every frame and take the height as it is.
+      const slow = dt >= 0.1;
       for (const slot of slots) slot.count = 0;
+      blinds?.begin();
       let n = 0;
       for (const car of traffic.cars) {
         if (n >= MAX_CARS) break;
@@ -677,12 +903,13 @@ export function createTrafficLayer(): TrafficLayer {
           car.groundH = deck - DECK_TOP_M;
           car.h = deck;
         } else {
-          if (car.groundH === undefined || (frame + car.id) % HEIGHT_EVERY === 0) {
+          if (car.groundH === undefined || (frame + car.id) % HEIGHT_EVERY === 0 || now - (car.lookedAt ?? 0) > HEIGHT_MAX_AGE_MS) {
+            car.lookedAt = now;
             const h = map.queryTerrainElevation([lonOf(pose.x), latOf(pose.y)]);
             if (h != null) car.groundH = h;
           }
           if (car.groundH !== undefined)
-            car.h = car.h === undefined ? car.groundH : car.h + (car.groundH - car.h) * (1 - Math.exp(-dt * HEIGHT_EASE_PER_S));
+            car.h = slow || car.h === undefined ? car.groundH : car.h + (car.groundH - car.h) * (1 - Math.exp(-dt * HEIGHT_EASE_PER_S));
         }
         const perM = car.road.perM;
         const slot = slotOf[car.kind];
@@ -697,12 +924,14 @@ export function createTrafficLayer(): TrafficLayer {
         basis.makeBasis(colX, colY, colZ).setPosition(pose.x - origin.x, pose.y - origin.y, ((car.h ?? 0) + 0.12) * perM);
         const palette = VEHICLE_COLOURS[car.kind];
         slot.mesh.setMatrixAt(slot.count, basis);
+        if (car.bus?.route) blinds?.add(car.bus.route, basis);
         slot.mesh.setColorAt(slot.count, palette[car.colour % palette.length]);
-        slot.brake.array[slot.count] = car.brake;
+        // A cyclist's rear light is on at night, like a small steady lamp.
+        slot.brake.array[slot.count] = car.kind === "cyclist" ? Math.max(car.brake, lamps.head * 0.8) : car.brake;
         if (withBeams) {
           // The wedge starts at the nose: sideways across the vehicle's width, along the ground the way it faces.
           const spec = VEHICLES[car.kind];
-          const reach = (car.kind === "motorbike" ? BEAM_LEN_BIKE_M : BEAM_LEN_M) * size;
+          const reach = (car.kind === "motorbike" || car.kind === "cyclist" ? BEAM_LEN_BIKE_M : BEAM_LEN_M) * size;
           const half = (car.len / 2) * size;
           beamX.set(colX.x * spec.width * 0.9, colX.y * spec.width * 0.9, 0);
           beamZ.set(pose.fx * reach, pose.fy * reach, 0);
@@ -717,6 +946,14 @@ export function createTrafficLayer(): TrafficLayer {
         n++;
       }
       shown = n;
+      blinds?.end();
+      roadUsers?.draw({
+        dt,
+        frame,
+        zoom: map.getZoom(),
+        origin,
+        groundAt: (x, y) => map.queryTerrainElevation([lonOf(x), latOf(y)]) ?? null,
+      });
       for (const { mesh, count, brake } of slots) {
         mesh.count = count;
         mesh.visible = count > 0;
@@ -731,11 +968,24 @@ export function createTrafficLayer(): TrafficLayer {
         if (withBeams) beams.instanceMatrix.needsUpdate = true;
       }
 
+      junctionDisplay?.update({
+        junctions: traffic.junctions(),
+        control: traffic.control,
+        centre: origin,
+        radiusM: region.radiusM,
+        origin,
+        zoom: map.getZoom(),
+        night,
+        frame,
+        groundAt: (x, y) => map.queryTerrainElevation([lonOf(x), latOf(y)]) ?? null,
+      });
+      drawStops(c.meterInMercatorCoordinateUnits());
+
       renderer.resetState();
       renderer.render(scene, camera);
 
       // Keep the cars moving. Nothing to animate: no extra frames (map moves and tile loads still draw).
-      if (n > 0) askForFrame();
+      if (n > 0 || (roadUsers && roadUsers.count.peds + roadUsers.count.trams > 0)) askForFrame();
       else if (busy && !removed) map.triggerRepaint();
     },
 
@@ -746,8 +996,22 @@ export function createTrafficLayer(): TrafficLayer {
       if (map) map.triggerRepaint();
     },
 
+    setClockOffset(ms) {
+      clockOffsetMs = ms;
+      lastMaintain = -Infinity; // follow the new time at the next frame
+      if (map) map.triggerRepaint();
+    },
+
     setDecks(on) {
       decksOn = on;
+      if (map) map.triggerRepaint();
+    },
+
+    setRealTraffic(data) {
+      if (data.incidents || data.corridors) real.setIncidents(data.incidents ?? [], data.corridors ?? []);
+      if (data.sites) real.setSites(data.sites);
+      applyReal();
+      lastMaintain = -Infinity; // top the roads up to their new density soon
       if (map) map.triggerRepaint();
     },
   };

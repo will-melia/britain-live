@@ -35,11 +35,14 @@ export default function TimeOfDay({
   mode,
   onModeChange,
   onDarkness,
+  onClockOffset,
 }: {
   map: MapLibreMap;
   mode: TimeMode;
   onModeChange: (m: TimeMode) => void;
   onDarkness: (d: number) => void;
+  // How far the clock shown is from the real time, in ms (0 live), for things that follow the time of day.
+  onClockOffset?: (ms: number) => void;
 }) {
   const [now, setNow] = useState(() => Date.now());
   const [centre, setCentre] = useState(() => map.getCenter());
@@ -47,11 +50,12 @@ export default function TimeOfDay({
 
   useEffect(() => {
     offset.current = mode === "live" ? 0 : previewOffsetMs(mode, Date.now());
+    onClockOffset?.(offset.current);
     const tick = () => setNow(Date.now() + offset.current);
     tick();
     const id = setInterval(tick, 1000);
     return () => clearInterval(id);
-  }, [mode]);
+  }, [mode, onClockOffset]);
 
   useEffect(() => {
     const onMove = () => setCentre(map.getCenter());

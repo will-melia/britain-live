@@ -5,24 +5,49 @@
 //
 // Each car picks the road it will take at the end of the one it is on as soon as it joins it, so it can see
 // the queue on that road, slow for the corner, and turn smoothly onto it. Speed follows the Intelligent
-// Driver Model: smooth starts and stops, and no car drives into the one in front. Junctions have simple
-// priority rules and no signals or road signs: a car joining a road part way along it gives way, waiting at
-// the line until the traffic on that road is GIVE_WAY_S seconds off (and taking a smaller gap after
-// MAX_WAIT_S, so nothing locks up for good). Cars from different roads joining the same lane within CLAIM_M
-// of the junction zip-merge: the one nearest the junction goes first and the rest fall in behind. Vehicles
-// whose paths cross at a junction take turns through its box (see BOX_MIN_R), so none drive through another.
+// Driver Model: smooth starts and stops, and no car drives into the one in front. Junctions follow these rules:
+// - A car joining a road part way along it gives way, waiting at the line until the traffic on that road is
+//   GIVE_WAY_S seconds off (and taking a smaller gap after MAX_WAIT_S, so nothing locks up for good). Cars from
+//   different roads joining the same lane within CLAIM_M of the junction zip-merge: the one nearest the
+//   junction goes first and the rest fall in behind.
+// - Vehicles whose paths cross at a junction take turns through its box (see BOX_MIN_R), so none drive through
+//   another. This is the basic rule everywhere; the two below only hold cars back before it.
+// - Traffic lights (trafficJunctions.ts decides which junctions have them, from the road classes): a car stops
+//   at the stop line on red or amber unless it is too close to stop comfortably, and goes on green. Red and
+//   amber follow a fixed cycle read off a shared clock (Traffic.setClock), the same for every visitor and
+//   whatever the frame rate. A car that has stood a long time at a red goes anyway, so nothing locks up.
+// - Signs: where a minor road meets a better one, its cars give way (or stop first, at a STOP sign) and enter
+//   the box only when no conflicting main road car is within a few seconds of it, until they have waited
+//   MAX_WAIT_S; main road cars never wait for them. Junctions of roads of one class have no sign.
 
 import { emptyNetwork, latOf, lonOf, nodeKey, refsAt, type Network, type Road } from "./trafficNetwork.ts";
+import { DUTY_STOP, DUTY_YIELD, JunctionControl, type Junction, type SignState } from "./trafficJunctions.ts";
+import { desiredSpeedMs } from "./speedLimits.ts";
+import { beside, gapToPassers, PASS_SPEED, planPass, STAND_BACK_M, stepPass, type Around } from "./busPass.ts";
+import { routeHere, routeKind, routesFor, routeTurn, type RouteIndex } from "./busRouteMatch.ts";
+import { adjustKind, endDwell, JUNCTION_CLEAR_M, newBus, planStop, roadWeight, startDwell, updatePull, type BusState } from "./busService.ts";
+import {
+  EXTRA_KINDS,
+  EXTRA_VEHICLES,
+  extraShare,
+  isEmergency,
+  MAX_EMERGENCY,
+  pickExtra,
+  type CrossingSource,
+  type ExtraKind,
+} from "./trafficRoadUsers.ts";
 
 export const MAX_CARS = 700;
 
-export type VehicleKind = "hatchback" | "saloon" | "van" | "bus" | "lorry" | "motorbike";
-export const VEHICLE_KINDS: readonly VehicleKind[] = ["hatchback", "saloon", "van", "bus", "lorry", "motorbike"];
+// The cars, vans and the like, then the extra road users (cyclists and emergency vehicles, see trafficRoadUsers.ts).
+export type VehicleKind = "hatchback" | "saloon" | "van" | "bus" | "lorry" | "motorbike" | ExtraKind;
+export const VEHICLE_KINDS: readonly VehicleKind[] = ["hatchback", "saloon", "van", "bus", "lorry", "motorbike", ...EXTRA_KINDS];
 
 // What makes each kind drive and look different. Lengths are the typical ones; each vehicle's own length is
 // this times a random factor in lenVar. The Intelligent Driver Model settings: accel and decel are comfortable
 // rates (m/s²), headway the seconds of road kept to the vehicle in front, minGap the bumper-to-bumper gap at a
-// standstill (m), hardBrake the most it will ever brake at. speed is the range of driver speed factors.
+// standstill (m), hardBrake the most it will ever brake at. speed is the range of driver speed factors: the share
+// of the road's speed (speedLimits.ts) a driver goes at. Each kind also has caps of its own there (lorries 56 mph).
 export type VehicleSpec = {
   length: number; // m
   width: number; // m
@@ -34,15 +59,19 @@ export type VehicleSpec = {
   hardBrake: number;
   headway: number;
   minGap: number;
+  vmax?: number; // m/s, the road speed it will not go above (cyclists)
 };
 export const VEHICLES: Record<VehicleKind, VehicleSpec> = {
-  hatchback: { length: 4.3, width: 1.8, height: 1.4, lenVar: [0.9, 1.15], speed: [0.85, 1.15], accel: 1.6, decel: 2.5, hardBrake: 9, headway: 1.2, minGap: 2 },
-  saloon: { length: 4.7, width: 1.85, height: 1.45, lenVar: [0.95, 1.1], speed: [0.88, 1.15], accel: 1.7, decel: 2.5, hardBrake: 9, headway: 1.2, minGap: 2 },
-  van: { length: 5.4, width: 2, height: 2.1, lenVar: [0.95, 1.1], speed: [0.85, 1.05], accel: 1.3, decel: 2.4, hardBrake: 8, headway: 1.4, minGap: 2.2 },
-  bus: { length: 10.6, width: 2.5, height: 4.3, lenVar: [0.97, 1.05], speed: [0.8, 0.95], accel: 1, decel: 2, hardBrake: 6, headway: 1.6, minGap: 2.5 },
-  lorry: { length: 12, width: 2.5, height: 3.9, lenVar: [0.8, 1.15], speed: [0.8, 0.95], accel: 0.8, decel: 2, hardBrake: 6.5, headway: 1.8, minGap: 3 },
-  motorbike: { length: 2.1, width: 0.8, height: 1.5, lenVar: [0.95, 1.05], speed: [0.95, 1.25], accel: 3, decel: 3.5, hardBrake: 9, headway: 1, minGap: 1.5 },
+  hatchback: { length: 4.3, width: 1.8, height: 1.4, lenVar: [0.9, 1.15], speed: [0.82, 1.07], accel: 1.6, decel: 2.5, hardBrake: 9, headway: 1.2, minGap: 2 },
+  saloon: { length: 4.7, width: 1.85, height: 1.45, lenVar: [0.95, 1.1], speed: [0.85, 1.08], accel: 1.7, decel: 2.5, hardBrake: 9, headway: 1.2, minGap: 2 },
+  van: { length: 5.4, width: 2, height: 2.1, lenVar: [0.95, 1.1], speed: [0.8, 1.02], accel: 1.3, decel: 2.4, hardBrake: 8, headway: 1.4, minGap: 2.2 },
+  bus: { length: 10.6, width: 2.5, height: 4.3, lenVar: [0.97, 1.05], speed: [0.8, 0.97], accel: 1, decel: 2, hardBrake: 6, headway: 1.6, minGap: 2.5 },
+  lorry: { length: 12, width: 2.5, height: 3.9, lenVar: [0.8, 1.15], speed: [0.9, 1], accel: 0.8, decel: 2, hardBrake: 6.5, headway: 1.8, minGap: 3 },
+  motorbike: { length: 2.1, width: 0.8, height: 1.5, lenVar: [0.95, 1.05], speed: [0.9, 1.12], accel: 3, decel: 3.5, hardBrake: 9, headway: 1, minGap: 1.5 },
+  ...EXTRA_VEHICLES,
 };
+// The speed a vehicle of this kind is happy to drive on this road, before its driver's own speed factor.
+export const roadSpeed = (road: Road, kind: VehicleKind) => Math.min(desiredSpeedMs(kind, road), VEHICLES[kind].vmax ?? Infinity);
 export const CAR_LENGTH_M = VEHICLES.hatchback.length;
 
 // Relative weights of each kind on each road class, in VEHICLE_KINDS order: hatchback, saloon, van, bus, lorry,
@@ -58,8 +87,12 @@ const MIX: Record<string, readonly number[]> = {
   service: [47, 15, 31, 0, 0, 7],
 };
 
-// The kind of vehicle to spawn on a road of this class. r is a random number in [0, 1).
+// The kind of vehicle to spawn on a road of this class. r is a random number in [0, 1). A small share are the
+// extra kinds (cyclists, emergency vehicles), none of them on the roads that rule them out.
 export function pickKind(cls: string, r: number): VehicleKind {
+  const extra = extraShare(cls);
+  if (r < extra) return pickExtra(cls, r / extra) ?? "hatchback";
+  r = (r - extra) / (1 - extra);
   const w = MIX[cls] ?? MIX.minor;
   let total = 0;
   for (const x of w) total += x;
@@ -118,9 +151,18 @@ const TURN_PER_S = 7; // how fast the car swings round to face the way it is goi
 const UTURN_PER_S = 2.2; // slower for a U-turn, so it reads as a turn and not a flip
 const LOOK_M = 2.5; // the heading is taken across this far either side of the car
 const DEAD_END_STOP_M = 1; // a car at a dead end turns round this far from the end
+const SAME_SPOT_M = 1; // vertices of one road closer than this along it are the same place
+const SEE_AHEAD_M = 30; // how far a car looks for the one in front along short pieces beyond its next road
 const CLAIM_M = 30; // within this of a junction a car checks who else is joining the same lane
 const GIVE_WAY_S = 2.5; // a car joining a road waits for traffic on it this many seconds off
 const MAX_WAIT_S = 8; // then takes a smaller gap, so nothing locks up for good
+const TURN_PATIENCE_S = 20; // a car that cannot turn round at a dead end for this long leaves instead
+// The last resort against gridlock. The junction rules are first come, first served, and on the short pieces a
+// town's roads are cut into, queues can end up waiting on one another in a ring that no rule unwinds. A vehicle
+// that has not got STUCK_MOVE_M further in STUCK_S leaves (shrinking away): the one at the front of its lane
+// first, any other half as long again after. STUCK_S is longer than the longest light cycle (89 s).
+export const STUCK_S = 120;
+const STUCK_MOVE_M = 4;
 // Junction boxes. Where three or more road arms meet, vehicles whose paths cross take turns: each one
 // reserves the box once it is within comfortable braking distance of the line (BOX_MIN_R or half the widest
 // road there, back from the middle), and gets it only if no vehicle holding it has a path that comes within
@@ -132,10 +174,12 @@ const BOX_MIN_R = 3;
 const BOX_CLEAR_M = 0.5;
 const BOX_PATIENCE_S = 6;
 const BOX_FORCE_S = 20;
+const JAM_PATIENCE_S = 45; // then it moves up into a jammed road out after all
 export const LEAVE_S = 0.5; // a vehicle stuck at the end of a one-way road shrinks away over this long
 const DEAD_END_WEIGHT = 0.01; // how much less likely a turn into a one-way road with no way out is
 
-export type Next = { road: Road; i: number; dir: 1 | -1; lane: 1 | -1; dot: number };
+// at: a bus on a route may leave its road part way, at that vertex of it, instead of at the end.
+export type Next = { road: Road; i: number; dir: 1 | -1; lane: 1 | -1; dot: number; at?: number };
 
 // A vehicle's way through one junction box: its path as two straight pieces A-M-B, in metres from the junction
 // point (x east, y south), how wide it is, which lane it comes from, and where it is clear of the box again.
@@ -174,21 +218,43 @@ export type Car = {
   prev?: Prev; // the road it came off, for a smooth heading just after a junction
   h?: number; // ground height it is drawn at, kept by the layer: eased towards groundH
   groundH?: number; // ground height under it at the layer's last lookup
+  lookedAt?: number; // and when that was (ms)
   jx: number; // a jump still to be smoothed away, in metres east and south
   jy: number;
   hx?: number; // the heading it is drawn with, which follows the road heading smoothly
   hy?: number;
   uturn: number; // seconds left of a slow U-turn swing
   wait: number; // seconds spent giving way at this junction
+  held?: boolean; // stopped short of a junction last step: a light, a sign, or waiting for the box
+  mark?: { road: Road; s: number }; // where it last got STUCK_MOVE_M further
+  stood?: number; // seconds since then
   key: number; // which lane of which road, for queueing
   prog: number; // how far along that lane: s * dir
   braking: boolean; // the brake is on (with a little hysteresis, see brakeOn)
   brake: number; // brake light level 0..1, eased so it fades and does not pop
   leaving?: number; // seconds left before it is removed (stuck at the end of a one-way road), shrinking away
+  inTheWay?: boolean; // standing nose to nose with a tram (trafficTrams.ts): it turns back, or leaves
   boxes?: BoxPath[]; // junction boxes it holds, until it is clear of each
   waiting?: BoxPath; // the box it is waiting for
   boxWait?: number; // seconds it has waited for it
+  jamWait?: number; // seconds it has held back from a box because the road out was jammed
+  sign?: SignState; // what it has decided about the signal or sign at the junction it is heading for
+  bus?: BusState; // a bus's stops, route and wait (busService.ts)
+  around?: Around; // going round a standing bus (busPass.ts)
 };
+
+// Where along its road a car leaves it, and how far off that is.
+export const leaveS = (car: Car) => (car.next?.at !== undefined ? car.road.cum[car.next.at] : car.dir === 1 ? car.road.length : 0);
+export const toLeave = (car: Car) => (leaveS(car) - car.s) * car.dir;
+const widthOf = (car: Car) => VEHICLES[car.kind].width;
+// At the end of a one-way fast road (where the loaded roads stop) a car drives off at speed: braking to a stop
+// there, as at any other dead end, backed a motorway's traffic up into the view.
+const runsOff = (car: Car) => car.next === null && car.road.oneway !== 0 && isFast(car.road);
+const FEED_SPACING = 0.6; // how close, as a share of the average spacing, fed-in cars may be placed
+// Which count a road's cars belong to (see maintain): 0 for streets, 1 for motorways and trunk roads, 2 for any
+// road with a measured flow. On 1 and 2 what drives is soon gone.
+const poolOf = (road: Road) => (road.timed ? 2 : road.cls === "motorway" || road.cls === "trunk" ? 1 : 0);
+const isFast = (road: Road) => poolOf(road) > 0;
 
 export type Rng = () => number;
 export type Region = { x: number; y: number; radiusM: number };
@@ -228,8 +294,8 @@ export function pointAt(road: Road, s: number, out: [number, number]) {
 function along(car: Car, d: number, out: [number, number]) {
   const { road, dir } = car;
   const t = car.s + dir * d;
-  if (d > 0 && (t > road.length || t < 0) && car.next) {
-    const beyond = t > road.length ? t - road.length : -t;
+  const beyond = (t - leaveS(car)) * dir;
+  if (d > 0 && beyond > 0 && car.next) {
     return pointAt(car.next.road, car.next.road.cum[car.next.i] + car.next.dir * beyond, out);
   }
   // Behind: back past the point where it joined this road (which may be part way along it), onto the old one.
@@ -265,6 +331,22 @@ function rawPose(car: Car, out: Pose): Pose {
   out.fy = fy;
   out.scale = 1;
   return out;
+}
+
+// Where the car will be d metres on from its middle, in its lane, and the way it will be facing there.
+export function pathPose(car: Car, d: number, out: Pose): Pose {
+  along(car, d - 1, A);
+  along(car, d + 1, B);
+  const fx = B[0] - A[0];
+  const fy = B[1] - A[1];
+  const l = Math.hypot(fx, fy) || 1;
+  along(car, d, A);
+  out.x = A[0];
+  out.y = A[1];
+  out.fx = fx / l;
+  out.fy = fy / l;
+  out.scale = 1;
+  return toLane(car, out);
 }
 
 // Moves a pose on the road line across to the car's lane: left of the way it faces, in x-east, y-south space.
@@ -318,6 +400,11 @@ export function carPose(car: Car, out: Pose, dt = 0): Pose {
 // vehicle on a narrow road moves over as far as it must to keep clear of the centre line (and a bus does not
 // clip the kerb). Wide one-way roads: either lane. Narrow one-way roads: the middle.
 export function laneOffset(road: Road, lane: 1 | -1, width = 0): number {
+  // A cyclist (narrower than any motor vehicle) keeps to the kerb side of the lane, about a metre from the edge.
+  if (width > 0 && width < 0.7 && road.width >= 6) {
+    if (road.oneway === 0) return road.width / 2 - 1;
+    return road.width >= 11 ? (lane * road.width) / 2 - lane * 1 : 0;
+  }
   if (road.oneway === 0) {
     const centre = road.width / 4;
     const clear = width / 2 + 0.1; // its inner side stays this clear of the centre line
@@ -381,9 +468,23 @@ export class Traffic {
   private runs = new Map<number, number>(); // lane key -> index of its first (front) car in this.cars
   private claims = new Map<number, { car: Car; remaining: number }>(); // junction entry -> car nearest it
   private filled = false; // the view has had its first full set of cars
+  private lastTarget = 0; // the car count the last maintain() aimed for
   private noWayOut = new Map<number, boolean>(); // road n * 2 + direction -> a one-way road that leads nowhere
+  private onward = new Map<number, { road: Road; i: number; dir: 1 | -1; dot: number } | null>(); // road n * 2 + direction -> straight on
   private boxR = new Map<number, number>(); // junction point key -> box radius in metres (0: not a junction)
   private roadJunctions = new Map<number, number[]>(); // road n -> its inner vertices that are junctions
+  readonly control = new JunctionControl(); // traffic lights, give way lines and STOP signs
+
+  // Sets the shared clock (seconds) the traffic lights run on: the layer gives wall time, so every visitor sees
+  // the same lights. The clock then moves on by each step's dt.
+  setClock(seconds: number) {
+    this.control.time = seconds;
+  }
+
+  // The junctions with lights or signs in the current network, for drawing.
+  junctions(): Junction[] {
+    return this.control.all();
+  }
 
   constructor(rng: Rng = Math.random) {
     this.rng = rng;
@@ -394,8 +495,10 @@ export class Traffic {
   setNetwork(net: Network, region?: Region, canSpawn?: SpawnCheck) {
     this.net = net;
     this.noWayOut.clear();
+    this.onward.clear();
     this.boxR.clear();
     this.roadJunctions.clear();
+    this.control.setNetwork(net);
     // The road in the new network: the same object, or the same road built again (same id, same length).
     const inNet = (r: Road): Road | null => {
       const n = net.byId.get(r.id);
@@ -407,7 +510,7 @@ export class Traffic {
       car.road = road;
       if (car.next) {
         const n = inNet(car.next.road);
-        if (n) car.next = { ...car.next, road: n };
+        if (n && car.next.at === undefined) car.next = { ...car.next, road: n };
         else car.next = undefined;
       }
       if (car.next === null) car.next = undefined; // a tile may have arrived beyond the dead end
@@ -433,41 +536,80 @@ export class Traffic {
   }
 
   // Drops cars that have drifted far from the view and tops the rest up towards the density the roads near
-  // the view call for. After the first fill, new cars only appear where canSpawn allows (off screen).
-  maintain(region: Region, canSpawn?: SpawnCheck) {
+  // the view call for, scaled by `demand` (0..1, see trafficDemand.ts) except on roads whose density is already
+  // measured traffic for that hour (Road.timed). After the first fill, new cars only appear
+  // where canSpawn allows (off screen), and when demand falls the surplus cars are only removed off screen too.
+  //
+  // Fast roads and measured ones (see poolOf) each keep a count of their own. Their cars are out of the view in
+  // half a minute, while cars in the streets stay: on one shared count the replacements mostly went to the streets,
+  // and a motorway drained.
+  // Their count runs out to where cars are dropped, past the screen: a tilted view looks a long way up a motorway,
+  // and the only place to add cars unseen on their way in is out there.
+  maintain(region: Region, canSpawn?: SpawnCheck, demand = 1) {
     const far = region.radiusM * 1.6;
     this.cars = this.cars.filter((c) => this.distanceM(c.road, c.s, region) <= far);
 
-    const roads: Road[] = [];
-    const weights: number[] = [];
-    let total = 0;
+    type Pool = { roads: Road[]; weights: number[]; total: number };
+    const pools: Pool[] = [0, 1, 2].map(() => ({ roads: [], weights: [], total: 0 }));
     for (const r of this.net.roads) {
       const [x0, y0, x1, y1] = r.box;
       const dx = Math.max(x0 - region.x, 0, region.x - x1);
       const dy = Math.max(y0 - region.y, 0, region.y - y1);
-      if (Math.hypot(dx, dy) / r.perM > region.radiusM) continue;
-      const w = r.density * (r.length / 1000) * (r.oneway === 0 ? 2 : 1);
-      roads.push(r);
-      total += w;
-      weights.push(total);
+      const id = poolOf(r);
+      if (Math.hypot(dx, dy) / r.perM > (id ? far : region.radiusM)) continue;
+      // Time of day once per road: a measured flow has it already, everything else gets the national profile.
+      const w = r.density * (r.length / 1000) * (r.oneway === 0 ? 2 : 1) * (r.timed ? 1 : demand);
+      const pool = pools[id];
+      pool.roads.push(r);
+      pool.total += w;
+      pool.weights.push(pool.total);
     }
+    const total = pools[0].total + pools[1].total + pools[2].total;
+    const share = total > MAX_CARS ? MAX_CARS / total : 1;
     const target = Math.min(MAX_CARS, Math.round(total));
-    if (this.cars.length < target * 0.5) this.filled = false; // a jump to somewhere new: fill it all
+    // A jump to somewhere new: fill it all. Measured against the last target too, so a sudden rise in demand
+    // (the clock jumped to rush hour) brings its cars in off screen instead of refilling the view.
+    if (this.cars.length < Math.min(target, this.lastTarget) * 0.5) this.filled = false;
+    this.lastTarget = target;
     const check = this.filled ? canSpawn : undefined;
-    let want = target - this.cars.length;
-    for (let tries = 0; want > 0 && tries < want * 4 + 20; tries++) {
-      const pick = this.rng() * total;
-      let lo = 0;
-      let hi = weights.length - 1;
-      while (lo < hi) {
-        const mid = (lo + hi) >> 1;
-        if (weights[mid] < pick) lo = mid + 1;
-        else hi = mid;
+    for (const [id, { roads, weights, total: sum }] of pools.entries()) {
+      const aim = Math.round(sum * share);
+      let have = 0;
+      for (const c of this.cars) if (poolOf(c.road) === id) have++;
+      if (this.filled && canSpawn && have > aim) this.thin(have - aim, id, canSpawn);
+      let want = Math.min(aim - have, MAX_CARS - this.cars.length);
+      for (let tries = 0; want > 0 && tries < want * 4 + 20; tries++) {
+        const pick = this.rng() * sum;
+        let lo = 0;
+        let hi = weights.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (weights[mid] < pick) lo = mid + 1;
+          else hi = mid;
+        }
+        if (this.spawn(roads[lo], check, id && check ? region : undefined)) want--;
       }
-      if (this.spawn(roads[lo], check)) want--;
     }
     if (target > 0 && this.cars.length >= target * 0.9) this.filled = true;
     this.sort();
+  }
+
+  // Demand has fallen: retire random cars of one pool that are off screen, this many of them. The ones in view
+  // drive on and go the same way once they have left it.
+  private thin(excess: number, pool: number, offScreen: SpawnCheck) {
+    const out: Car[] = [];
+    for (const c of this.cars) {
+      if (poolOf(c.road) !== pool) continue;
+      const p = pointAt(c.road, c.s, [0, 0]);
+      if (offScreen(p[0], p[1])) out.push(c);
+    }
+    const gone = new Set<Car>();
+    for (let n = excess, i = out.length; n > 0 && i > 0; n--) {
+      const k = Math.floor(this.rng() * i--);
+      gone.add(out[k]);
+      out[k] = out[i];
+    }
+    if (gone.size) this.cars = this.cars.filter((c) => !gone.has(c));
   }
 
   private distanceM(road: Road, s: number, region: Region) {
@@ -475,21 +617,36 @@ export class Traffic {
     return Math.hypot(p[0] - region.x, p[1] - region.y) / road.perM;
   }
 
-  private spawn(road: Road, canSpawn?: SpawnCheck): Car | null {
+  // toward: only a car heading towards this place will do (a new one on a fast road: one that is going away is
+  // never seen).
+  private spawn(road: Road, canSpawn?: SpawnCheck, toward?: Region): Car | null {
     const dir: 1 | -1 = road.oneway === 0 ? (this.rng() < 0.5 ? 1 : -1) : road.oneway;
-    const lane: 1 | -1 = this.rng() < 0.5 ? 1 : -1;
+    let lane: 1 | -1 = this.rng() < 0.5 ? 1 : -1;
     const s = this.rng() * road.length;
-    const kind = pickKind(road.cls, this.rng());
+    const r = this.rng();
+    const lines = routesFor(road, dir);
+    const base = adjustKind(pickKind(road.cls, r), !!road.stops?.length || !!lines?.length, road.cls !== "service" && road.cls !== "minor", (r * 997) % 1);
+    const kind = routeKind(base, lines, road.cls !== "service", !!this.routesFull?.(), (r * 7919) % 1);
+    if (kind === "cyclist") lane = 1; // keeps to the left
+    if (isEmergency(kind) && this.cars.filter((c) => isEmergency(c.kind)).length >= MAX_EMERGENCY) return null; // rare: a few at most
     const spec = VEHICLES[kind];
     const len = spec.length * (spec.lenVar[0] + this.rng() * (spec.lenVar[1] - spec.lenVar[0]));
     if (canSpawn) {
       const p = pointAt(road, s, [0, 0]);
       if (!canSpawn(p[0], p[1])) return null;
+      if (toward) {
+        const q = pointAt(road, s + dir * 5, [0, 0]);
+        if ((q[0] - p[0]) * (toward.x - p[0]) + (q[1] - p[1]) * (toward.y - p[1]) < 0) return null;
+      }
     }
-    // Not on top of another car in the same lane.
+    // Not on a stub joined to nothing that is too short to drive up and down: it could never move.
+    if (road.length < len + 10 && !this.exits(road, 1).length && !this.exits(road, -1).length) return null;
+    // Not on top of another car in the same lane. Ones fed in from out of sight come spaced as the road's density
+    // has them, or the whole shortfall would arrive in one bunch.
     const key = laneKey(road, dir, lane);
+    const apart = toward ? (FEED_SPACING * 1000 * (road.oneway !== 0 && road.width >= 11 ? 2 : 1)) / road.density : 0;
     for (const o of this.cars) {
-      if (o.key === key && Math.abs(o.s - s) < (len + o.len) / 2 + spec.minGap + 4) return null;
+      if (o.key === key && Math.abs(o.s - s) < Math.max(apart, (len + o.len) / 2 + spec.minGap + 4)) return null;
     }
     const speedFactor = spec.speed[0] + this.rng() * (spec.speed[1] - spec.speed[0]);
     const car: Car = {
@@ -497,7 +654,7 @@ export class Traffic {
       road,
       s,
       dir,
-      v: road.speed * speedFactor * 0.6,
+      v: roadSpeed(road, kind) * speedFactor * 0.6,
       speedFactor,
       lane,
       offset: laneOffset(road, lane, spec.width),
@@ -512,7 +669,10 @@ export class Traffic {
       prog: s * dir,
       braking: false,
       brake: 0,
+      bus: kind === "bus" ? newBus() : undefined,
     };
+    this.takeRoute(car);
+    if (lines) this.routed.add(car);
     this.cars.push(car);
     return car;
   }
@@ -540,8 +700,8 @@ export class Traffic {
 
   // The roads a car can take off the end of this road it is heading for, and how straight on each one is
   // (dot: 1 = straight on, 0 = a right angle). No U-turns.
-  private exits(road: Road, dir: 1 | -1): { road: Road; i: number; dir: 1 | -1; dot: number }[] {
-    const end = dir === 1 ? road.cum.length - 1 : 0;
+  private exits(road: Road, dir: 1 | -1, at?: number): { road: Road; i: number; dir: 1 | -1; dot: number }[] {
+    const end = at ?? (dir === 1 ? road.cum.length - 1 : 0);
     const prev = end - dir;
     let hx = road.xs[end] - road.xs[prev];
     let hy = road.ys[end] - road.ys[prev];
@@ -551,7 +711,9 @@ export class Traffic {
     const out: { road: Road; i: number; dir: 1 | -1; dot: number }[] = [];
     for (const ref of refsAt(this.net, road.xs[end], road.ys[end])) {
       const r = ref.road;
-      if (r === road && ref.i === end) continue;
+      // Not the end it is at, nor another vertex of its own road on the same spot (some tiles repeat a point there):
+      // that would send the car from the end of the road back to the end of the road, for ever.
+      if (r === road && Math.abs(r.cum[ref.i] - r.cum[end]) < SAME_SPOT_M) continue;
       for (const d of [1, -1] as const) {
         if (d === 1 && (ref.i >= r.cum.length - 1 || r.oneway === -1)) continue;
         if (d === -1 && (ref.i <= 0 || r.oneway === 1)) continue;
@@ -585,14 +747,20 @@ export class Traffic {
   // The road the car will take off the end it is heading for: most likely the one that carries on straightest,
   // and hardly ever a one-way road that leads nowhere.
   private choose(car: Car): Next | null {
+    if (this.busRoutes && car.bus?.route) {
+      const exits = (road: Road, dir: 1 | -1, at?: number) => this.exits(road, dir, at);
+      const turn = routeTurn(this.busRoutes, car.bus.route, car.road, car.s, car.dir, this.junctionsOn(car.road), exits);
+      if (turn) return { ...turn, lane: car.lane };
+    }
     const options: Next[] = [];
     const weights: number[] = [];
     let sum = 0;
     for (const e of this.exits(car.road, car.dir)) {
       let lane = car.lane;
-      if (e.road.oneway !== 0 && e.road.width >= 11 && this.rng() < 0.2) lane = (lane * -1) as 1 | -1;
+      if (e.road.oneway !== 0 && e.road.width >= 11 && car.kind !== "cyclist" && this.rng() < 0.2) lane = (lane * -1) as 1 | -1;
       options.push({ road: e.road, i: e.i, dir: e.dir, lane, dot: e.dot });
-      const w = ((e.dot + 1) ** 3 + 0.02) * (this.leadsNowhere(e.road, e.dir) ? DEAD_END_WEIGHT : 1);
+      const w =
+        ((e.dot + 1) ** 3 + 0.02) * (this.leadsNowhere(e.road, e.dir) ? DEAD_END_WEIGHT : 1) * (car.bus ? roadWeight(e.road.stops, car.bus.route) : 1);
       sum += w;
       weights.push(sum);
     }
@@ -602,14 +770,43 @@ export class Traffic {
     return options[options.length - 1];
   }
 
-  // The rearmost car in that lane of that road that is still ahead of a point on it.
+  // London's bus routes (busRouteMatch.ts). Set by the layer; none in tests that do not need them.
+  busRoutes: RouteIndex | null = null;
+  routesFull: (() => boolean) | null = null;
+
+  // A bus takes the number of a route that runs where it is, and London's colour.
+  private takeRoute(car: Car) {
+    if (!car.bus || !this.busRoutes) return;
+    car.bus.route = routeHere(this.busRoutes, car.bus.route, car.road, car.s, car.dir, this.rng);
+    if (car.bus.route) car.colour = 0;
+  }
+
+  private routed = new WeakSet<Car>(); // cars the route data has had its say on, once each
+
+  // Route data has arrived after cars set off: those on routes get their share of buses, as new ones would.
+  addBuses() {
+    for (const car of this.cars) {
+      const lines = routesFor(car.road, car.dir);
+      if (!lines || this.routed.has(car)) continue;
+      this.routed.add(car);
+      if (car.road.cls === "service" || car.boxes || car.waiting || routeKind(car.kind, lines, true, false, this.rng()) !== "bus" || car.bus) continue;
+      const len = VEHICLES.bus.length;
+      // Only where the longer vehicle fits between its neighbours.
+      if (this.cars.some((o) => o !== car && o.road === car.road && o.dir === car.dir && Math.abs(o.s - car.s) < (len + o.len) / 2 + VEHICLES.bus.minGap)) continue;
+      Object.assign(car, { kind: "bus", len, colour: 0, bus: newBus(), speedFactor: VEHICLES.bus.speed[0] });
+      this.takeRoute(car);
+    }
+  }
+
+  // The rearmost car in that lane of that road that is at or ahead of a point on it. "At" matters: a car standing
+  // right on a junction is still in the way of the ones coming on behind it.
   private rearmostAhead(key: number, prog: number, not: Car): Car | null {
     const start = this.runs.get(key);
     if (start === undefined) return null;
     let found: Car | null = null;
     for (let i = start; i < this.cars.length && this.cars[i].key === key; i++) {
       const c = this.cars[i];
-      if (c.prog <= prog) break;
+      if (c.prog < prog) break;
       if (c !== not) found = c;
     }
     return found;
@@ -624,6 +821,35 @@ export class Traffic {
       if (c.prog <= prog && c !== not) return c;
     }
     return null;
+  }
+
+  // A road is often cut into pieces a few metres long, so the car in front may be two or three of them on. Looks
+  // past an empty next road, straight ahead only (where it turns after that is not chosen yet).
+  private beyond(car: Car, n: Next, remaining: number): { car: Car; gap: number } | null {
+    let { road, dir } = n;
+    let dist = remaining + (dir === 1 ? road.length - road.cum[n.i] : road.cum[n.i]); // to the end of that road
+    for (let hops = 0; hops < 4 && dist < SEE_AHEAD_M; hops++) {
+      const on = this.straightOn(road, dir);
+      if (!on) break;
+      const entry = on.road.cum[on.i] * on.dir;
+      const lead = this.rearmostAhead(laneKey(on.road, on.dir, n.lane), entry, car);
+      if (lead) return { car: lead, gap: dist + (lead.prog - entry) - (lead.len + car.len) / 2 };
+      ({ road, dir } = on);
+      dist += dir === 1 ? road.length - road.cum[on.i] : road.cum[on.i];
+    }
+    return null;
+  }
+
+  // The road that carries straight on from this end, or null at a dead end or where it only turns.
+  private straightOn(road: Road, dir: 1 | -1) {
+    const k = road.n * 2 + (dir === 1 ? 0 : 1);
+    let v = this.onward.get(k);
+    if (v === undefined) {
+      v = null;
+      for (const e of this.exits(road, dir)) if (e.dot > 0.9 && (!v || e.dot > v.dot)) v = e;
+      this.onward.set(k, v);
+    }
+    return v;
   }
 
   // Is there room in that lane at s, and nothing about to arrive there?
@@ -648,10 +874,14 @@ export class Traffic {
   // At each junction entry, the car nearest to it goes first; others joining the same lane fall in behind.
   private claimEntries() {
     this.claims.clear();
-    for (const car of this.cars) {
+    for (let i = 0; i < this.cars.length; i++) {
+      const car = this.cars[i];
+      if (i && this.cars[i - 1].key === car.key) continue; // only the front of a lane: the rest follow it
       const n = car.next;
-      if (!n) continue;
-      const remaining = car.dir === 1 ? car.road.length - car.s : car.s;
+      // A car held at a light or sign, or waiting its turn in the box, is not about to join: nothing waits for it
+      // (a car with the green must not stand behind one at a red).
+      if (!n || car.held) continue;
+      const remaining = toLeave(car);
       if (remaining > CLAIM_M) continue;
       const k = Traffic.entryKey(n);
       const held = this.claims.get(k);
@@ -670,7 +900,8 @@ export class Traffic {
     let gap = Infinity;
     let v = 0;
     const held = this.claims.get(Traffic.entryKey(n));
-    if (held && held.car !== car) {
+    // Not one from its own lane: those queue behind one another, and the one in front must not wait for one behind.
+    if (held && held.car !== car && held.car.key !== car.key) {
       gap = remaining - held.remaining - (car.len + held.car.len) / 2;
       v = held.car.v;
     }
@@ -680,7 +911,10 @@ export class Traffic {
       const entry = n.road.cum[n.i] * n.dir;
       const c = this.frontmostBehind(laneKey(n.road, n.dir, n.lane), entry, car);
       const giveWayS = car.wait > MAX_WAIT_S ? 0.8 : GIVE_WAY_S; // after a long wait, take a smaller gap
-      if (c && entry - c.prog - c.len / 2 < c.v * giveWayS + 4) {
+      // After a long wait, a car crawling in a jam short of the junction lets this one in, as drivers do, if it
+      // has the room to stop.
+      const letIn = car.wait > MAX_WAIT_S && !!c && c.v < 3 && entry - c.prog - c.len / 2 > 0.5 + (c.v * c.v) / (2 * VEHICLES[c.kind].decel);
+      if (c && !letIn && entry - c.prog - c.len / 2 < c.v * giveWayS + 4) {
         const line = remaining - car.len / 2 + spec.minGap - 0.5;
         if (line < gap) {
           gap = line;
@@ -724,13 +958,12 @@ export class Traffic {
   private nextJunction(car: Car): { i: number; atEnd: boolean; dist: number; r: number } | null {
     const { road, dir, s } = car;
     const list = this.junctionsOn(road);
+    // Where it turns off part way counts as the end of the road: its path goes on to car.next.
+    const inner = (i: number) => ({ i, atEnd: car.next?.at === i, dist: (road.cum[i] - s) * dir, r: this.boxR.get(nodeKey(road.xs[i], road.ys[i]))! });
     if (dir === 1) {
-      for (const i of list) if (road.cum[i] > s) return { i, atEnd: false, dist: road.cum[i] - s, r: this.boxR.get(nodeKey(road.xs[i], road.ys[i]))! };
+      for (const i of list) if (road.cum[i] > s) return inner(i);
     } else {
-      for (let k = list.length - 1; k >= 0; k--) {
-        const i = list[k];
-        if (road.cum[i] < s) return { i, atEnd: false, dist: s - road.cum[i], r: this.boxR.get(nodeKey(road.xs[i], road.ys[i]))! };
-      }
+      for (let k = list.length - 1; k >= 0; k--) if (road.cum[list[k]] < s) return inner(list[k]);
     }
     const end = dir === 1 ? road.cum.length - 1 : 0;
     const r = this.boxRadius(road.xs[end], road.ys[end]);
@@ -815,11 +1048,25 @@ export class Traffic {
     const spec = VEHICLES[car.kind];
     const line = j.dist - car.len / 2 - j.r; // from its front to the line
     const reach = (car.v * car.v) / (2 * spec.decel) + car.v * 0.5 + 3;
+    const key = nodeKey(car.road.xs[j.i], car.road.ys[j.i]);
+    // Lights and signs: a stop at the line, or (give way) a duty to wait for main road traffic below.
+    const duty = this.control.duty(car, j.i, j.atEnd, j.r, line, dt, spec.hardBrake);
+    if (duty === DUTY_STOP) {
+      // Held back: whatever turn it had reserved is given up, so the others can use the box meanwhile.
+      if (car.boxes) {
+        car.boxes = car.boxes.filter((b) => !(b.key === key && b.inRoad === car.road));
+        if (!car.boxes.length) car.boxes = undefined;
+      }
+      const list = held.get(key);
+      const at = list ? list.findIndex((h) => h.car === car) : -1;
+      if (list && at >= 0) list.splice(at, 1);
+      car.waiting = undefined;
+      return line + spec.minGap - 0.3;
+    }
     if (line > reach) {
       car.waiting = undefined;
       return null;
     }
-    const key = nodeKey(car.road.xs[j.i], car.road.ys[j.i]);
     if (car.boxes?.some((b) => b.key === key && b.inRoad === car.road)) return null; // already has it
     // Behind a vehicle in its lane that has not got this box yet: that one asks first.
     if (ahead && (ahead.s - car.road.cum[j.i]) * car.dir < 0 && !ahead.boxes?.some((b) => b.key === key)) {
@@ -832,15 +1079,31 @@ export class Traffic {
     let go = line < 0 && car.waiting === undefined;
     if (!go) {
       go = true;
-      for (const h of held.get(key) ?? []) if (h.car !== car && conflict(path, h.path)) go = false;
+      for (const h of held.get(key) ?? []) {
+        if (h.car === car) continue;
+        // Into one lane from two roads they zip-merge, unless the one holding the box has stopped in it.
+        const stoppedInWay = h.car.v < 0.5 && h.path.outKey === path.outKey && h.path.inKey !== path.inKey;
+        if (stoppedInWay || conflict(path, h.path)) go = false;
+      }
       if (go && j.atEnd && car.next) {
         // Not into a jam on the road out: it would sit in the box and block it.
         const n = car.next;
         const entry = n.road.cum[n.i] * n.dir;
         const lead = this.rearmostAhead(laneKey(n.road, n.dir, n.lane), entry, car);
-        if (lead && lead.v < 2 && lead.prog - entry - lead.len / 2 < car.len + spec.minGap + 1) {
+        // Only for so long: round a one-way loop the jam ahead can be this car's own queue, and then nothing on the
+        // loop moves until it takes up what room there is.
+        if (lead && lead.v < 2 && (car.jamWait ?? 0) < JAM_PATIENCE_S && lead.prog - entry - lead.len / 2 < car.len + spec.minGap + 1) {
+          car.jamWait = (car.jamWait ?? 0) + dt;
           car.waiting = undefined;
           return line + spec.minGap - 0.3;
+        }
+      }
+      // A car giving way waits while a main road car that would cross it is coming up (until it has waited long).
+      if (go && duty === DUTY_YIELD && (car.boxWait ?? 0) < MAX_WAIT_S) {
+        for (const a of this.control.priorityCars(key)) {
+          if (a.car === car) continue;
+          const ap = a.car.boxes?.find((b) => b.key === key) ?? (a.car.next !== undefined ? this.boxPath(a.car, a.i, a.atEnd, a.r) : null);
+          if (ap && conflict(path, ap)) go = false;
         }
       }
       // A vehicle that has waited a while goes before newer arrivals that would cross it.
@@ -864,9 +1127,46 @@ export class Traffic {
   }
 
   private boxWaiting = new Map<number, Car[]>(); // junction point key -> vehicles waiting for it, last step
+  gaveUp = 0; // vehicles removed for standing too long (see STUCK_S)
+  // Pedestrians on a crossing: cars stop short of it (see trafficRoadUsers.ts). Set by the layer; none in tests.
+  crossings: CrossingSource | null = null;
+  // Trams: cars stop short of one, and of the track it is about to cover (trafficTrams.ts). Set by the layer.
+  trams: CrossingSource | null = null;
+
+  // On a wide one-way road the stop may be beside the other lane: move over if there is room, else pass it by.
+  private moveToSide(car: Car, side: 1 | -1): boolean {
+    if (car.road.oneway === 0 || car.road.width < 11 || car.lane === side) return true;
+    if (!this.clearAt(car.road, car.dir, side, car.s, car)) return false;
+    car.lane = side;
+    return true;
+  }
+
+  // May buses use a stop at s on this road? Not if a junction is right beside it: a bus waiting there would block it.
+  private stopUsable(road: Road, s: number): boolean {
+    for (const i of this.junctionsOn(road)) if (Math.abs(road.cum[i] - s) < JUNCTION_CLEAR_M) return false;
+    return true;
+  }
+
+  private planPassOf(car: Car, bus: Car): Around | null {
+    const { road, dir } = car;
+    return planPass(car, bus, {
+      cars: this.cars,
+      width: widthOf,
+      accel: VEHICLES[car.kind].accel,
+      junctionsAt: this.junctionsOn(road).map((i) => road.cum[i]),
+      clearAhead: this.crossings?.gapFor(car) ?? Infinity,
+      takeOtherLane: () => {
+        const lane = (car.lane * -1) as 1 | -1;
+        if (!this.clearAt(road, dir, lane, car.s, car)) return false;
+        car.lane = lane;
+        return true;
+      },
+    });
+  }
 
   step(dt: number) {
     if (dt <= 0) return;
+    this.control.step(dt);
     this.sort();
     this.claimEntries();
     const cars = this.cars;
@@ -888,26 +1188,61 @@ export class Traffic {
       }
     }
 
+    // Vehicles passing a standing bus, and the buses that must wait for them.
+    const passers: Car[] = [];
+    const passed = new Set<Car>();
+    for (const car of cars) {
+      const around = car.around;
+      if (!around) continue;
+      if (!stepPass(car, around, laneOffset(car.road, car.lane, widthOf(car)), dt)) {
+        car.around = undefined;
+        continue;
+      }
+      if (!around.past) passed.add(around.bus);
+      if (around.encroaches && car.offset * around.bus.bus!.side - widthOf(car) / 2 < 0) passers.push(car);
+    }
+
     // Speeds, from the positions at the start of the step.
     for (let i = 0; i < cars.length; i++) {
       const car = cars[i];
       const spec = VEHICLES[car.kind];
       if (car.next === undefined) car.next = this.choose(car);
-      const remaining = car.dir === 1 ? car.road.length - car.s : car.s;
-      let v0 = car.road.speed * car.speedFactor;
+      const remaining = toLeave(car);
+      let v0 = roadSpeed(car.road, car.kind) * car.speedFactor;
       let gap = Infinity;
       let leadV = 0;
-      const ahead = i > 0 && cars[i - 1].key === car.key ? cars[i - 1] : null;
+      let lead: Car | null = null; // the rear car on the road it is about to take
+      let leadGap = Infinity; // and how far off that one is
+      let j = i - 1;
+      // A bus it is already to the side of is not in its way.
+      if (car.around && cars[j] === car.around.bus && beside(car, car.around.bus, widthOf)) j--;
+      const ahead = j >= 0 && cars[j].key === car.key ? cars[j] : null;
       if (ahead) {
         gap = ahead.prog - car.prog - (ahead.len + car.len) / 2;
         leadV = ahead.v;
-      } else if (car.next) {
+      }
+      const aheadGap = gap;
+      // Turning off part way: it joins the other road even with traffic ahead of it on this one.
+      if (car.next && (!ahead || car.next.at !== undefined)) {
         const n = car.next;
         const entry = n.road.cum[n.i] * n.dir;
-        const lead = this.rearmostAhead(laneKey(n.road, n.dir, n.lane), entry, car);
+        lead = this.rearmostAhead(laneKey(n.road, n.dir, n.lane), entry, car);
         if (lead) {
-          gap = remaining + (lead.prog - entry) - (lead.len + car.len) / 2;
-          leadV = lead.v;
+          leadGap = remaining + (lead.prog - entry) - (lead.len + car.len) / 2;
+          if (leadGap < gap) {
+            gap = leadGap;
+            leadV = lead.v;
+          }
+        } else {
+          const far = this.beyond(car, n, remaining);
+          if (far) {
+            lead = far.car;
+            leadGap = far.gap;
+            if (far.gap < gap) {
+              gap = far.gap;
+              leadV = lead.v;
+            }
+          }
         }
         v0 = Math.min(v0, cornerSpeed(n.dot, remaining - car.len / 2, spec.decel));
         const j = this.junctionLeader(car, remaining);
@@ -916,12 +1251,86 @@ export class Traffic {
           leadV = j.v;
         }
         if (j && car.v < 0.5) car.wait += dt;
-      } else {
+      } else if (!ahead && !runsOff(car)) {
         // Dead end: pull up at the end, as if behind a parked car there.
         gap = remaining - car.len / 2 + spec.minGap - DEAD_END_STOP_M;
       }
+      // A standing bus just ahead (directly, or past one that is going round it): go round, or wait well back.
+      const standing = ahead?.around?.bus ?? (ahead?.bus && ahead.bus.dwell > 0 ? ahead : null);
+      if (car.around) {
+        const bus = car.around.bus;
+        v0 = Math.min(v0, PASS_SPEED);
+        if (!car.around.past && !beside(car, bus, widthOf)) {
+          const g = bus.prog - car.prog - (bus.len + car.len) / 2 + spec.minGap - 0.8;
+          if (g < gap) {
+            gap = g;
+            leadV = 0;
+          }
+        }
+      } else if (standing && !car.bus) {
+        const room = standing.prog - car.prog - (standing.len + car.len) / 2 - STAND_BACK_M;
+        const plan = room < 25 ? this.planPassOf(car, standing) : null;
+        if (plan) car.around = plan;
+        else if (room < gap) {
+          gap = room;
+          leadV = 0;
+        }
+      }
+      if (passers.length) {
+        const g = gapToPassers(car, passers);
+        if (g < gap) {
+          gap = g;
+          leadV = 0;
+        }
+      }
+      if (car.bus && car.leaving === undefined) {
+        const b = car.bus;
+        if (!b.route && car.road.busRoutes) {
+          this.takeRoute(car); // the routes arrived after it did
+          if (b.route && !car.boxes) car.next = this.choose(car);
+        }
+        if (b.dwell > 0) {
+          // Standing at a stop: the wait runs down, and the bus pulls out when it is over.
+          b.dwell -= dt;
+          car.v = 0;
+          car.braking = true;
+          car.brake = easeBrake(car.brake, true, dt);
+          if (b.dwell <= 0 && passed.has(car)) b.dwell = 0.01; // let them by first
+          else if (b.dwell <= 0) endDwell(b);
+          continue;
+        }
+        const plan = planStop(car, spec.minGap, dt, this.rng, (st, side) => this.stopUsable(car.road, st.s) && this.moveToSide(car, side));
+        if (plan) {
+          if (plan.arrived) {
+            startDwell(b, this.rng);
+            car.v = 0;
+            continue;
+          }
+          if (plan.gap < gap) {
+            gap = plan.gap;
+            leadV = 0;
+          }
+        }
+        updatePull(car, laneOffset(car.road, car.lane, spec.width), spec.width, !!plan?.near);
+      }
+      if (this.crossings) {
+        const crossing = this.crossings.gapFor(car);
+        if (crossing < gap) {
+          gap = crossing;
+          leadV = 0;
+        }
+      }
+      if (this.trams) {
+        const tram = this.trams.gapFor(car);
+        if (tram < gap) {
+          gap = tram;
+          leadV = 0;
+        }
+      }
+      car.held = false;
       if (car.leaving === undefined) {
         const box = this.boxGap(car, ahead, held, dt);
+        car.held = box !== null;
         if (box !== null && box < gap) {
           gap = box;
           leadV = 0;
@@ -932,35 +1341,61 @@ export class Traffic {
       const acc = gap === Infinity ? spec.accel * free : spec.accel * (free - (sStar / Math.max(gap, 0.1)) ** 2);
       const v0Speed = car.v;
       car.v = Math.max(0, car.v + Math.max(-spec.hardBrake, Math.min(spec.accel, acc)) * dt);
-      // Never into the car in front, whatever the braking limit says.
-      if (ahead) car.v = Math.min(car.v, Math.max(0, gap - 0.5) / dt + ahead.v);
+      // Never into the car in front, whatever the braking limit says: in its lane, or just round the junction.
+      // The first line holds the nearest obstacle of any kind (a zip merge, a line) to that car's speed; the other
+      // two hold each car by its own gap, as one turning off part way has both and the nearer may be either.
+      if (ahead || lead) car.v = Math.min(car.v, Math.max(0, gap - 0.5) / dt + (ahead ?? lead!).v);
+      if (ahead) car.v = Math.min(car.v, Math.max(0, aheadGap - 0.5) / dt + ahead.v);
+      if (lead) car.v = Math.min(car.v, Math.max(0, leadGap - 0.5) / dt + lead.v);
       // The brake lights follow the acceleration that was really applied (after all the limits above).
       car.braking = brakeOn(car.braking, (car.v - v0Speed) / dt, car.v);
       car.brake = easeBrake(car.brake, car.braking, dt);
     }
 
-    for (const car of cars) {
+    for (let i = 0; i < cars.length; i++) {
+      const car = cars[i];
+      // By where it is, not what it has driven: one turning to and fro on a stub is just as stuck.
+      if (!car.mark || car.mark.road !== car.road || Math.abs(car.s - car.mark.s) > STUCK_MOVE_M) {
+        car.mark = { road: car.road, s: car.s };
+        car.stood = 0;
+      } else car.stood = (car.stood ?? 0) + dt;
+      const front = !i || cars[i - 1].key !== car.key;
+      if (car.leaving === undefined && car.stood > (front ? STUCK_S : STUCK_S * 1.5)) {
+        car.leaving = LEAVE_S;
+        this.gaveUp++;
+      }
       car.s += car.dir * car.v * dt;
-      for (let hops = 0; hops < 4 && (car.s < 0 || car.s > car.road.length); hops++) {
+      for (let hops = 0; hops < 4 && toLeave(car) < 0; hops++) {
         if (!this.pass(car)) break;
         car.wait = 0;
+        car.jamWait = 0;
       }
       // A dead end: turn round once stopped (two-way), or leave (one-way).
       if (car.leaving !== undefined) {
         car.leaving -= dt;
         if (car.leaving <= 0) (dead ??= new Set()).add(car);
+      } else if (car.inTheWay) {
+        car.inTheWay = false;
+        if (car.road.oneway === 0 && this.clearAt(car.road, (car.dir * -1) as 1 | -1, car.lane, car.s, car)) this.turnRound(car);
+        else car.leaving = LEAVE_S;
       } else if (car.next === null) {
-        const remaining = car.dir === 1 ? car.road.length - car.s : car.s;
-        if (remaining <= car.len / 2 + DEAD_END_STOP_M + 0.5 && car.v < 0.5) {
+        const remaining = toLeave(car);
+        if (runsOff(car)) {
+          if (remaining <= car.len / 2) car.leaving = LEAVE_S;
+        } else if (remaining <= car.len / 2 + DEAD_END_STOP_M + 0.5 && car.v < 0.5) {
+          car.wait += dt;
           if (car.road.oneway !== 0) car.leaving = LEAVE_S; // shrinks away, so it does not just vanish
           else if (this.clearAt(car.road, (car.dir * -1) as 1 | -1, car.lane, car.s, car)) this.turnRound(car);
+          // No room to turn for a long time (a short stub full both ways): it goes, or neither side ever moves.
+          else if (car.wait > TURN_PATIENCE_S) car.leaving = LEAVE_S;
         }
       }
       car.uturn = Math.max(0, car.uturn - dt);
       const settle = Math.exp(-dt * SETTLE_PER_S);
       car.jx *= settle;
       car.jy *= settle;
-      const want = laneOffset(car.road, car.lane, VEHICLES[car.kind].width);
+      const out = car.around && !car.around.past ? car.around.line : null;
+      const want = out ?? laneOffset(car.road, car.lane, VEHICLES[car.kind].width) + (car.bus?.pull ?? 0);
       const d = want - car.offset;
       const max = LANE_SPEED * dt;
       car.offset += Math.abs(d) <= max ? d : Math.sign(d) * max;
@@ -989,19 +1424,21 @@ export class Traffic {
   private pass(car: Car): boolean {
     if (car.next === undefined) car.next = this.choose(car);
     const { road } = car;
-    const atEnd = car.s > road.length;
-    const over = atEnd ? car.s - road.length : -car.s;
+    const from = leaveS(car);
+    const over = -toLeave(car);
     const next = car.next;
     if (!next) {
-      car.s = atEnd ? road.length : 0;
+      car.s = from;
       return false;
     }
+    car.around = undefined;
     this.shift(car, () => {
-      car.prev = { road, s: atEnd ? road.length : 0, dir: car.dir, entry: next.road.cum[next.i] };
+      car.prev = { road, s: from, dir: car.dir, entry: next.road.cum[next.i] };
       car.road = next.road;
       car.dir = next.dir;
       car.lane = next.lane;
       car.s = next.road.cum[next.i] + next.dir * over;
+      this.takeRoute(car);
       car.next = this.choose(car);
     });
     return true;
@@ -1010,6 +1447,7 @@ export class Traffic {
   private turnRound(car: Car) {
     car.boxes = undefined;
     car.waiting = undefined;
+    car.around = undefined;
     this.shift(car, () => {
       car.dir = (car.dir * -1) as 1 | -1;
       car.prev = undefined;

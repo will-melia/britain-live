@@ -4,6 +4,11 @@
 // Roads are built one map tile at a time and kept: a tile's roads never change, so the network for the view
 // is just the cached tiles around it joined together. Nothing is rebuilt while the map pans or tiles load.
 
+import { roadLimit } from "./speedLimits.ts";
+import { bindStops, type BusStopIndex, type RoadStop } from "./busStops.ts";
+import type { BuiltUpMap } from "./builtUp.ts";
+import type { RoadRoutes } from "./busRouteMatch.ts";
+
 export type LonLat = [number, number];
 export type TileId = { z: number; x: number; y: number };
 type Pt = [number, number];
@@ -12,8 +17,11 @@ type Pt = [number, number];
 export type RoadFeature = {
   cls: string;
   subclass?: string;
+  service?: string; // for rail and transit lines: siding, yard, crossover and so on
   access?: string;
   brunnel?: string;
+  expressway?: boolean; // one carriageway of a dual carriageway, as the tiles flag it
+  maxspeed?: unknown; // the tile's own limit, if it ever has one (OpenFreeMap's do not)
   oneway: number; // 1 = start to end only, -1 = end to start only, 0 = both ways
   ramp: number;
   coords: LonLat[];
@@ -33,7 +41,8 @@ const EARTH_M = 2 * Math.PI * 6371008.8;
 export const unitsPerMetre = (y: number) => 1 / (EARTH_M * Math.cos((latOf(y) * Math.PI) / 180));
 
 // Width, speed and traffic density by road class. The tiles carry no lane counts, so width matches what
-// the map draws (streetStyle.ts). density is cars per kilometre in each direction.
+// the map draws (streetStyle.ts). density is cars per kilometre in each direction. speed here is only the
+// fallback: each road's speed comes from the UK limit rules in speedLimits.ts.
 const CLASSES: Record<string, { width: number; speed: number; density: number }> = {
   motorway: { width: 22, speed: 29, density: 14 },
   trunk: { width: 16, speed: 24, density: 12 },
@@ -75,8 +84,14 @@ export type Road = {
   perM: number; // Mercator units per metre
   width: number; // carriageway, metres
   drawWidth: number; // carriageway as the map draws it: the whole road even for one half of a dual carriageway
-  speed: number; // metres per second
-  density: number; // cars per kilometre per direction
+  speed: number; // metres per second: what free traffic does here (UK limit rules, speedLimits.ts)
+  limitMph: number; // the legal limit
+  dual: boolean; // one carriageway of a dual carriageway
+  builtUp: boolean;
+  stops?: RoadStop[]; // bus stops on it, by distance along (busStops.ts)
+  busRoutes?: RoadRoutes; // London bus routes along it, once known (busRouteMatch.ts)
+  density: number; // cars per kilometre per direction, at the busiest hour of the week
+  timed?: boolean; // density is measured traffic for the hour shown (trafficRealApply.ts): not scaled by time of day
   oneway: 0 | 1 | -1;
   bridge: boolean; // carried on a bridge: the terrain under it is the valley or river, not the deck
   box: [number, number, number, number]; // Mercator x0, y0, x1, y1
@@ -418,6 +433,25 @@ function narrowPairedCarriageways(roads: Road[]) {
   }
 }
 
+// The limit and speed of a road: from its class and where it is (a built-up area is judged at both ends and the
+// middle, two of the three deciding).
+function limitOf(f: RoadFeature, xs: Float64Array, ys: Float64Array, built?: BuiltUpMap) {
+  const n = xs.length - 1;
+  const mid = Math.floor(n / 2);
+  let votes = 0;
+  if (built) for (const i of [0, mid, n]) if (built.isBuiltUp(xs[i], ys[i])) votes++;
+  return roadLimit({
+    cls: f.cls,
+    ramp: !!f.ramp,
+    oneway: f.oneway !== 0,
+    expressway: f.expressway,
+    builtUp: votes >= 2,
+    lon: lonOf(xs[mid]),
+    lat: latOf(ys[mid]),
+    maxspeed: f.maxspeed,
+  });
+}
+
 let nextRoadN = 1;
 
 // A road's id: its cell, its two ends and its length. The same road gets the same id when its cell is built
@@ -434,7 +468,10 @@ function roadId(cell: string, xs: Float64Array, ys: Float64Array, length: number
 // The roads of one tile (a "cell"): clipped to it, junctions repaired. Built once per cell and kept. The
 // features may come from the cell's own map tile, from a bigger tile it lies in, or from several smaller ones
 // that make it up: each feature is clipped to its own tile as well, since tiles carry a margin beyond their edge.
-export function buildTileRoads(tile: TileId, features: RoadFeature[]): Road[] {
+// What else the tiles know about the area, for the speed limits (built-up or not) and the bus stops.
+export type AreaInfo = { builtUp?: BuiltUpMap; stops?: BusStopIndex };
+
+export function buildTileRoads(tile: TileId, features: RoadFeature[], area?: AreaInfo): Road[] {
   const rect = tileRect(tile);
   const key = tileKey(tile);
   const lines: Line[] = [];
@@ -487,6 +524,7 @@ export function buildTileRoads(tile: TileId, features: RoadFeature[]): Road[] {
       if (ys[i] < y0) y0 = ys[i];
       if (ys[i] > y1) y1 = ys[i];
     }
+    const rule = limitOf(f, xs, ys, area?.builtUp);
     roads.push({
       id: roadId(key, xs, ys, length, ids),
       n: nextRoadN++,
@@ -498,7 +536,10 @@ export function buildTileRoads(tile: TileId, features: RoadFeature[]): Road[] {
       perM,
       width: s.width,
       drawWidth: f.oneway && !f.ramp ? (ONEWAY_DRAW_WIDTH[f.cls] ?? s.width) : s.width,
-      speed: s.speed,
+      speed: rule.speed,
+      limitMph: rule.limitMph,
+      dual: rule.dual,
+      builtUp: rule.builtUp,
       density: s.density,
       oneway: f.oneway === 1 ? 1 : f.oneway === -1 ? -1 : 0,
       bridge: f.brunnel === "bridge",
@@ -506,6 +547,10 @@ export function buildTileRoads(tile: TileId, features: RoadFeature[]): Road[] {
     });
   });
   narrowPairedCarriageways(roads);
+  if (area?.stops) {
+    const reach = 20 * perM; // a stop just over the cell's edge may be on a road in it
+    bindStops(roads, area.stops.inRect({ x0: rect.x0 - reach, y0: rect.y0 - reach, x1: rect.x1 + reach, y1: rect.y1 + reach }));
+  }
   return roads;
 }
 

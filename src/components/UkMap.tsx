@@ -171,6 +171,7 @@ export default function UkMap() {
   const [timeMode, setTimeMode] = useState<TimeMode>("live");
   const [dark, setDark] = useState(0);
   const onDarkness = useCallback((d: number) => setDark(d), []);
+  const [clockOffset, setClockOffset] = useState(0);
 
   useEffect(() => {
     if (!container.current) return;
@@ -339,7 +340,7 @@ export default function UkMap() {
           <WeatherLayer map={map} visible={weather} />
           <RiversLayer map={map} visible={rivers} />
           <NightLayer map={map} dark={dark} />
-          <TimeOfDay map={map} mode={timeMode} onModeChange={setTimeMode} onDarkness={onDarkness} />
+          <TimeOfDay map={map} mode={timeMode} onModeChange={setTimeMode} onDarkness={onDarkness} onClockOffset={setClockOffset} />
         </>
       )}
       <div className="absolute left-4 top-[4.25rem] z-10 flex max-h-[calc(100%-16rem)] flex-col gap-1 overflow-y-auto rounded-2xl bg-neutral-900/70 px-3 py-2 text-sm text-neutral-200 shadow-xl shadow-black/30 ring-1 ring-white/10 backdrop-blur-xl">
@@ -367,7 +368,7 @@ export default function UkMap() {
           <input type="checkbox" checked={ships} onChange={(e) => setShips(e.target.checked)} />
           Ships
         </label>
-        <label className="flex cursor-pointer items-center gap-2" title="Simulated traffic: an illustration, not live data. Zoom in close to street level.">
+        <label className="flex cursor-pointer items-center gap-2" title="Simulated traffic: an illustration, not vehicle positions. Shaped by live London road disruptions (TfL) and typical measured speeds on motorways and main roads (National Highways) where available. Zoom in close to street level.">
           <input type="checkbox" checked={cars} onChange={(e) => setCars(e.target.checked)} />
           Cars
           <span className="text-[10px] uppercase tracking-wide opacity-60">Simulated traffic</span>
@@ -394,7 +395,7 @@ export default function UkMap() {
         </label>
         {map && <WeatherMapsLayer map={map} enabled={{ radar, fog, cloud }} />}
         {map && <ShipsLayer map={map} visible={ships} />}
-        {map && <TrafficLayer map={map} visible={cars} night={dark} roads={roads} />}
+        {map && <TrafficLayer map={map} visible={cars} night={dark} roads={roads} clockOffsetMs={clockOffset} />}
         {map && <TrainsLayer map={map} visible={trains} />}
         {map && <NationalTrainsLayer map={map} visible={nationalTrains} />}
       </div>
